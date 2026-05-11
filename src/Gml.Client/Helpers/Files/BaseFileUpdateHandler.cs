@@ -45,15 +45,6 @@ public class BaseFileUpdateHandler : IFileUpdateHandler
 
         foreach (var filePath in files.Concat(assetsFiles).Concat(runtimeFiles))
         {
-            // Пропускаем файлы с расширением .jar.disabled
-            if (filePath.EndsWith(".jar.disabled", StringComparison.OrdinalIgnoreCase))
-            {
-#if DEBUG
-                Debug.WriteLine($"Skipping disabled mod file: {filePath}");
-#endif
-                continue;
-            }
-
             var relativePath = Path.GetRelativePath(rootDirectory, filePath);
             var fileInfo = new FileInfo(filePath);
             // Используем Path.DirectorySeparatorChar для нормализации пути

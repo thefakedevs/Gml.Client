@@ -34,6 +34,13 @@ public class HashValidationDecorator : IFileUpdateHandler
 
             filesToDelete.TryGetValue(SystemIoProcedures.NormalizePath(serverFile.Directory), out var localFile);
 
+            if (localFile is null && IsOptionalMod(serverFile))
+            {
+                filesToDelete.TryGetValue(
+                    SystemIoProcedures.NormalizePath($"{serverFile.Directory}.disabled"),
+                    out localFile);
+            }
+
             if (localFile is null)
             {
                 var localPath = Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(serverFile.Directory));
@@ -70,7 +77,7 @@ public class HashValidationDecorator : IFileUpdateHandler
             {
                 // Размеры совпадают - проверяем хеш
                 using var algorithm = SHA1.Create();
-                var localPath = Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(serverFile.Directory));
+                var localPath = Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(localFile.Directory));
                 if (!localPath.StartsWith(Path.Combine(rootDirectory, "assets")) &&
                     SystemHelper.CalculateFileHash(localPath, algorithm) != serverFile.Hash)
                 {
@@ -94,5 +101,10 @@ public class HashValidationDecorator : IFileUpdateHandler
         result.FilesToUpdate = filesToUpdate;
         result.FilesToDelete = filesToDelete.Values;
         return result;
+    }
+
+    private static bool IsOptionalMod(ProfileFileReadDto file)
+    {
+        return file.Directory.IndexOf("-optional-mod.jar", System.StringComparison.OrdinalIgnoreCase) >= 0;
     }
 }

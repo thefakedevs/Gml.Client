@@ -34,6 +34,8 @@ namespace Gml.Client.Helpers;
 
 public class ApiProcedures
 {
+    private const string DisableAttachMechanismArgument = "-XX:+DisableAttachMechanism";
+    private const string DisableSelfAttachArgument = "-Djdk.attach.allowAttachSelf=false";
     private readonly Dictionary<string, List<ProfileFileWatcher>> _fileWatchers = new();
     private readonly HttpClient _httpClient;
     private readonly ISubject<int> _loadedFilesCount = new Subject<int>();
@@ -244,12 +246,14 @@ public class ApiProcedures
         foreach (var parameter in parameters)
             profileDto.Arguments = profileDto.Arguments.Replace(parameter.Key, parameter.Value, StringComparison.CurrentCultureIgnoreCase);
 
+        var arguments = AppendJavaSecurityArguments(profileDto.Arguments);
+
         var process = new Process();
 
         process.StartInfo = new ProcessStartInfo
         {
             FileName = SystemIoProcedures.NormalizePath(profileDto.JavaPath).Replace("{localPath}", installationDirectory),
-            Arguments = profileDto.Arguments,
+            Arguments = arguments,
             WorkingDirectory = profilePath,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -272,6 +276,11 @@ public class ApiProcedures
         Debug.WriteLine("Process start configuration initialized successfully.");
 #endif
         return process;
+    }
+
+    private static string AppendJavaSecurityArguments(string arguments)
+    {
+        return $"{arguments} {DisableSelfAttachArgument} {DisableAttachMechanismArgument}";
     }
 
     private void ChangeProcessRules(string startInfoFileName, OsType profileDtoOsType)
@@ -564,8 +573,10 @@ public class ApiProcedures
                 // Проверяем существование и размер файлов (пустые файлы считаем несуществующими)
                 var enabledExists = File.Exists(localPath) && new FileInfo(localPath).Length > 0;
                 var disabledExists = File.Exists(disabledPath) && new FileInfo(disabledPath).Length > 0;
+                var enabledIsValid = enabledExists && FileHasExpectedHash(localPath, file);
+                var disabledIsValid = disabledExists && FileHasExpectedHash(disabledPath, file);
 
-                if (enabledExists || disabledExists)
+                if (enabledIsValid || disabledIsValid)
                 {
 #if DEBUG
                     Debug.WriteLine($"Skipping optional mod download (already exists): {file.Directory}");
@@ -578,6 +589,16 @@ public class ApiProcedures
                 }
 
                 // Скачиваем опциональный мод как отключённый (.disabled)
+                if (enabledExists)
+                {
+                    File.Delete(localPath);
+                }
+
+                if (disabledExists)
+                {
+                    File.Delete(disabledPath);
+                }
+
                 localPath = disabledPath;
 #if DEBUG
                 Debug.WriteLine($"Optional mod not found locally, will download as disabled: {file.Directory}");
@@ -651,7 +672,20 @@ public class ApiProcedures
 
     public static bool IsOptionalMod(string localPath)
     {
-        return localPath.Contains("-optional-mod.jar");
+        return localPath.IndexOf("-optional-mod.jar", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static bool FileHasExpectedHash(string localPath, ProfileFileReadDto file)
+    {
+        var fileInfo = new FileInfo(localPath);
+
+        if (fileInfo.Length != file.Size)
+        {
+            return false;
+        }
+
+        using var algorithm = System.Security.Cryptography.SHA1.Create();
+        return SystemHelper.CalculateFileHash(localPath, algorithm) == file.Hash;
     }
 
     private Task EnsureDirectoryExists(string localPath)

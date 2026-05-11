@@ -42,7 +42,9 @@ public class ProfileFileWatcher
     private void OnNewFileCreated(object sender, FileSystemEventArgs e)
     {
         if (!e.FullPath.StartsWith(_directory) ||
-            AllowFiles.Any(c => e.FullPath == Path.Combine(_directory, c.Directory))) return;
+            AllowFiles.Any(c => e.FullPath.Equals(
+                Path.Combine(_directory, Path.GetFileName(SystemIoProcedures.NormalizePath(c.Directory))),
+                StringComparison.OrdinalIgnoreCase))) return;
 
         FileAdded?.Invoke(this, e.FullPath);
 
