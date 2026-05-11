@@ -34,8 +34,6 @@ namespace Gml.Client.Helpers;
 
 public class ApiProcedures
 {
-    private const string DisableAttachMechanismArgument = "-XX:+DisableAttachMechanism";
-    private const string DisableSelfAttachArgument = "-Djdk.attach.allowAttachSelf=false";
     private readonly Dictionary<string, List<ProfileFileWatcher>> _fileWatchers = new();
     private readonly HttpClient _httpClient;
     private readonly ISubject<int> _loadedFilesCount = new Subject<int>();
@@ -246,7 +244,7 @@ public class ApiProcedures
         foreach (var parameter in parameters)
             profileDto.Arguments = profileDto.Arguments.Replace(parameter.Key, parameter.Value, StringComparison.CurrentCultureIgnoreCase);
 
-        var arguments = AppendJavaSecurityArguments(profileDto.Arguments);
+        var arguments = JavaLaunchSecurity.HardenArguments(profileDto.Arguments, installationDirectory, profilePath);
 
         var process = new Process();
 
@@ -261,6 +259,7 @@ public class ApiProcedures
             CreateNoWindow = true
         };
 
+        JavaLaunchSecurity.HardenEnvironment(process.StartInfo, installationDirectory);
 
         if (!File.Exists(process.StartInfo.FileName))
         {
@@ -278,11 +277,6 @@ public class ApiProcedures
         return process;
     }
 
-    private static string AppendJavaSecurityArguments(string arguments)
-    {
-        return $"{arguments} {DisableSelfAttachArgument} {DisableAttachMechanismArgument}";
-    }
-
     private void ChangeProcessRules(string startInfoFileName, OsType profileDtoOsType)
     {
 #if DEBUG
@@ -296,10 +290,13 @@ public class ApiProcedures
             case OsType.OsX:
                 var chmodStartInfo = new ProcessStartInfo
                 {
-                    FileName = "/bin/bash",
-                    Arguments = $"-c \"chmod +x '{startInfoFileName}\"'"
+                    FileName = "/bin/chmod",
+                    UseShellExecute = false
                 };
-                Process.Start(chmodStartInfo);
+
+                chmodStartInfo.ArgumentList.Add("+x");
+                chmodStartInfo.ArgumentList.Add(startInfoFileName);
+                Process.Start(chmodStartInfo)?.WaitForExit();
                 break;
             case OsType.Windows:
                 break;
@@ -320,25 +317,49 @@ public class ApiProcedures
         {
             foreach (var fileWatcher in watchers)
             {
-                fileWatcher.Process = process;
-                fileWatcher.AllowFiles = allowFiles;
+                fileWatcher.Dispose();
             }
         }
-        else
+
+        var newWatchers = new List<ProfileFileWatcher>();
+        var modsWatcher = new ProfileFileWatcher(Path.Combine(profilePath, "mods"), allowFiles, process);
+        modsWatcher.FileAdded += (sender, args) => FileAdded?.Invoke(sender, args);
+        newWatchers.Add(modsWatcher);
+
+        var nativeDirectories = GetNativeFileDirectories(profile.Files, installationDirectory)
+            .Concat(JavaLaunchSecurity.GetAllowedNativePathDirectories(
+                profile.Arguments,
+                installationDirectory,
+                profilePath))
+            .Where(Directory.Exists)
+            .Distinct(NativeLibrarySecurity.PathComparer);
+
+        foreach (var nativeDirectory in nativeDirectories)
         {
-            var modsWatcher = new ProfileFileWatcher(Path.Combine(profilePath, "mods"), profile.Files, process);
-            // var assetsWatcher = new ProfileFileWatcher(
-            //     Path.Combine(installationDirectory, "assets", "skins"), profile.Files, process, false);
+            var nativeFiles = profile.Files
+                .Where(file => NativeLibrarySecurity.IsNativeLibrary(file.Directory))
+                .Where(file => NativeLibrarySecurity.IsPathInsideDirectory(
+                    nativeDirectory,
+                    Path.Combine(installationDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+                .ToList();
 
-            modsWatcher.FileAdded += (sender, args) => FileAdded?.Invoke(sender, args);
-            // assetsWatcher.FileAdded += (sender, filePath) => FileAdded?.Invoke(sender, filePath);
-
-            _fileWatchers[profile.ProfileName] =
-            [
-                modsWatcher
-                // assetsWatcher
-            ];
+            var nativeWatcher = new ProfileFileWatcher(nativeDirectory, nativeFiles, process);
+            nativeWatcher.FileAdded += (sender, args) => FileAdded?.Invoke(sender, args);
+            newWatchers.Add(nativeWatcher);
         }
+
+        _fileWatchers[profile.ProfileName] = newWatchers;
+    }
+
+    private static IEnumerable<string> GetNativeFileDirectories(IEnumerable<ProfileFileReadDto> files, string installationDirectory)
+    {
+        return files
+            .Where(file => NativeLibrarySecurity.IsNativeLibrary(file.Directory))
+            .Select(file => Path.GetDirectoryName(
+                Path.Combine(installationDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+            .Where(directory => !string.IsNullOrWhiteSpace(directory))
+            .Select(directory => Path.GetFullPath(directory!))
+            .Distinct(NativeLibrarySecurity.PathComparer);
     }
 
     public static async Task<string> GetSentryLink(string hostUrl)

@@ -22,7 +22,7 @@ public class WhiteListFolderDecorator : IFileUpdateHandler
         var result = await _handler.ValidateFilesAsync(profileInfo, rootDirectory);
 
         result.FilesToDelete = result.FilesToDelete.Where(file =>
-            IsManagedModFile(profileInfo, file) ||
+            IsManagedGameBinary(profileInfo, file) ||
             !profileInfo.WhiteListFolders.Any(folder =>
                 IsPathInWhiteListFolder(rootDirectory, file.Directory, profileInfo.ReleativePath, folder.Path))
 
@@ -32,7 +32,7 @@ public class WhiteListFolderDecorator : IFileUpdateHandler
         {
             var fullPath = Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(file.Directory));
 
-            return FileNotExists(fullPath) || IsManagedModFile(profileInfo, file) || NotExistsInWhiteList(profileInfo, file);
+            return FileNotExists(fullPath) || IsManagedGameBinary(profileInfo, file) || NotExistsInWhiteList(profileInfo, file);
         });
 
         return result;
@@ -53,10 +53,10 @@ public class WhiteListFolderDecorator : IFileUpdateHandler
         var normalizedFilePath = GetFullNormalizedPath(rootDirectory, filePath);
         var normalizedWhiteListPath = GetFullNormalizedPath(rootDirectory, Path.Combine(profilePath, whiteListFolder));
 
-        return normalizedFilePath.Equals(normalizedWhiteListPath, StringComparison.OrdinalIgnoreCase) ||
+        return normalizedFilePath.Equals(normalizedWhiteListPath, NativeLibrarySecurity.PathComparison) ||
                normalizedFilePath.StartsWith(
                    normalizedWhiteListPath + Path.DirectorySeparatorChar,
-                   StringComparison.OrdinalIgnoreCase);
+                   NativeLibrarySecurity.PathComparison);
     }
 
     private static string GetFullNormalizedPath(string rootDirectory, string path)
@@ -65,16 +65,17 @@ public class WhiteListFolderDecorator : IFileUpdateHandler
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
-    private static bool IsManagedModFile(ProfileReadInfoDto profileInfo, ProfileFileReadDto file)
+    private static bool IsManagedGameBinary(ProfileReadInfoDto profileInfo, ProfileFileReadDto file)
     {
         var normalizedPath = SystemIoProcedures.NormalizePath(file.Directory);
         var modsPath = SystemIoProcedures.NormalizePath(Path.Combine(profileInfo.ReleativePath, "mods"));
         var isJar = normalizedPath.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ||
                     normalizedPath.EndsWith(".jar.disabled", StringComparison.OrdinalIgnoreCase);
 
-        return isJar &&
-               (normalizedPath.Equals(modsPath, StringComparison.OrdinalIgnoreCase) ||
-                normalizedPath.StartsWith(modsPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        return NativeLibrarySecurity.IsNativeLibrary(normalizedPath) ||
+                (isJar &&
+                (normalizedPath.Equals(modsPath, NativeLibrarySecurity.PathComparison) ||
+                 normalizedPath.StartsWith(modsPath + Path.DirectorySeparatorChar, NativeLibrarySecurity.PathComparison)));
     }
 
     private static bool FileNotExists(string fullPath)

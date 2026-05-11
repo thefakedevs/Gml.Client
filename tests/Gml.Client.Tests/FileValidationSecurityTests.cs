@@ -96,6 +96,89 @@ public class FileValidationSecurityTests
         Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Contain("game data/test/mods/foreign.jar"));
     }
 
+    [Test]
+    public async Task ValidateFilesAsync_DoesNotKeepUnknownNativeLibraryWhenFolderIsWhitelisted()
+    {
+        var localPath = Path.Combine(_rootDirectory, "game data", "test", "natives", "inject.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "native payload");
+
+        var profile = CreateProfile();
+        profile.WhiteListFolders = [new ProfileFolderReadDto { Path = "natives" }];
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Contain("game data/test/natives/inject.dll"));
+    }
+
+    [Test]
+    public async Task ValidateFilesAsync_KeepsManifestNativeLibraryWithValidHash()
+    {
+        const string content = "official native library";
+        var localPath = Path.Combine(_rootDirectory, "shared data", "libraries", "org", "lwjgl", "lwjgl.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, content);
+
+        var profile = CreateProfile(new ProfileFileReadDto
+        {
+            Name = "lwjgl.dll",
+            Directory = "shared data/libraries/org/lwjgl/lwjgl.dll",
+            Size = content.Length,
+            Hash = Sha1(localPath)
+        });
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain("shared data/libraries/org/lwjgl/lwjgl.dll"));
+        Assert.That(result.ToUpdate.Select(file => Normalize(file.Directory)), Does.Not.Contain("shared data/libraries/org/lwjgl/lwjgl.dll"));
+    }
+
+    [Test]
+    public async Task ValidateFilesAsync_DeletesUnknownSharedNativeLibrary()
+    {
+        var localPath = Path.Combine(_rootDirectory, "shared data", "libraries", "org", "lwjgl", "inject.so");
+        var officialPath = Path.Combine(_rootDirectory, "shared data", "libraries", "org", "lwjgl", "liblwjgl.so");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "native payload");
+        await File.WriteAllTextAsync(officialPath, "official native");
+
+        var profile = CreateProfile(new ProfileFileReadDto
+        {
+            Name = "liblwjgl.so",
+            Directory = "shared data/libraries/org/lwjgl/liblwjgl.so",
+            Size = "official native".Length,
+            Hash = Sha1(officialPath)
+        });
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Linux);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Contain("shared data/libraries/org/lwjgl/inject.so"));
+    }
+
+    [Test]
+    public async Task ValidateFilesAsync_DoesNotDeleteNativeLibraryFromAnotherSharedLibraryDirectory()
+    {
+        var localPath = Path.Combine(_rootDirectory, "shared data", "libraries", "other", "mod", "libother.so");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "other profile native");
+
+        var profile = CreateProfile(new ProfileFileReadDto
+        {
+            Name = "liblwjgl.so",
+            Directory = "shared data/libraries/org/lwjgl/liblwjgl.so",
+            Size = 0,
+            Hash = string.Empty
+        });
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Linux);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain("shared data/libraries/other/mod/libother.so"));
+    }
+
     private static ProfileReadInfoDto CreateProfile(params ProfileFileReadDto[] files)
     {
         return new ProfileReadInfoDto

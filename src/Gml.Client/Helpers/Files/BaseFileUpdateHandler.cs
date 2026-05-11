@@ -19,16 +19,6 @@ public class BaseFileUpdateHandler : IFileUpdateHandler
         var localFiles = new List<ProfileFileReadDto>();
         var profilePath = Path.Combine(rootDirectory, profileInfo.ReleativePath);
 
-        if (!Directory.Exists(profilePath))
-        {
-            return new FileValidationResult
-            {
-                FilesToDelete = localFiles,
-                FilesToUpdate = profileInfo.Files
-            };
-
-        }
-
         var files = Directory.Exists(profilePath)
             ? Directory.GetFiles(profilePath, "*.*", SearchOption.AllDirectories)
             : [];
@@ -43,7 +33,9 @@ public class BaseFileUpdateHandler : IFileUpdateHandler
             ? Directory.GetFiles(runtimePath, "*.*", SearchOption.AllDirectories)
             : [];
 
-        foreach (var filePath in files.Concat(assetsFiles).Concat(runtimeFiles))
+        var libraryFiles = GetCurrentProfileNativeLibraryFiles(profileInfo, rootDirectory);
+
+        foreach (var filePath in files.Concat(assetsFiles).Concat(runtimeFiles).Concat(libraryFiles))
         {
             var relativePath = Path.GetRelativePath(rootDirectory, filePath);
             var fileInfo = new FileInfo(filePath);
@@ -70,5 +62,19 @@ public class BaseFileUpdateHandler : IFileUpdateHandler
         };
 
         return result;
+    }
+
+    private static IEnumerable<string> GetCurrentProfileNativeLibraryFiles(
+        ProfileReadInfoDto profileInfo,
+        string rootDirectory)
+    {
+        return profileInfo.Files
+            .Where(file => NativeLibrarySecurity.IsNativeLibrary(file.Directory))
+            .Select(file => Path.GetDirectoryName(
+                Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+            .Where(directory => !string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
+            .Select(directory => Path.GetFullPath(directory!))
+            .Distinct(NativeLibrarySecurity.PathComparer)
+            .SelectMany(directory => Directory.GetFiles(directory, "*.*", SearchOption.TopDirectoryOnly));
     }
 }

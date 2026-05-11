@@ -51,6 +51,147 @@ public class JavaSecurityArgumentsTests
             Is.GreaterThan(process.StartInfo.Arguments.LastIndexOf("-XX:-DisableAttachMechanism", StringComparison.Ordinal)));
     }
 
+    [Test]
+    public async Task GetProcess_RemovesNativeInjectionArguments()
+    {
+        var javaPath = CreateJavaStub();
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            "-agentpath:C:\\temp\\inject.dll -agentlib:jdwp -Xrunjdwp -Djava.library.path=C:\\temp -cp client.jar net.minecraft.client.Main");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(process.StartInfo.Arguments, Does.Not.Contain("-agentpath:"));
+        Assert.That(process.StartInfo.Arguments, Does.Not.Contain("-agentlib:"));
+        Assert.That(process.StartInfo.Arguments, Does.Not.Contain("-Xrun"));
+        Assert.That(process.StartInfo.Arguments, Does.Not.Contain("-Djava.library.path="));
+        Assert.That(process.StartInfo.Arguments, Does.Contain("-cp client.jar net.minecraft.client.Main"));
+    }
+
+    [Test]
+    public async Task GetProcess_KeepsNativeLibraryPathInsideInstallationDirectory()
+    {
+        var javaPath = CreateJavaStub();
+        var nativesPath = Path.Combine(_rootDirectory, "game data", "test", "natives");
+        Directory.CreateDirectory(nativesPath);
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            $"-Djava.library.path=\"{nativesPath}\" -cp client.jar net.minecraft.client.Main");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(process.StartInfo.Arguments, Does.Contain("-Djava.library.path="));
+        Assert.That(process.StartInfo.Arguments, Does.Contain(nativesPath));
+    }
+
+    [Test]
+    public async Task GetProcess_ResolvesRelativeNativeLibraryPathFromProfileDirectory()
+    {
+        var javaPath = CreateJavaStub();
+        var profileNativesPath = Path.Combine(_rootDirectory, "game data", "test", "natives");
+        Directory.CreateDirectory(profileNativesPath);
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            "-Djava.library.path=natives -cp client.jar net.minecraft.client.Main");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(process.StartInfo.Arguments, Does.Contain(profileNativesPath));
+    }
+
+    [Test]
+    public async Task GetProcess_RemovesUnsafeNativeLibraryPathEntries()
+    {
+        var javaPath = CreateJavaStub();
+        var safeNativesPath = Path.Combine(_rootDirectory, "game data", "test", "natives");
+        Directory.CreateDirectory(safeNativesPath);
+        var unsafeNativesPath = Path.Combine(Path.GetTempPath(), "inject");
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            $"-Djava.library.path=\"{safeNativesPath}{Path.PathSeparator}{unsafeNativesPath}\" -cp client.jar net.minecraft.client.Main");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(process.StartInfo.Arguments, Does.Contain(safeNativesPath));
+        Assert.That(process.StartInfo.Arguments, Does.Not.Contain(unsafeNativesPath));
+    }
+
+    [Test]
+    public async Task GetProcess_KeepsJava21NativeAccessArgument()
+    {
+        var javaPath = CreateJavaStub();
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            "--enable-native-access=ALL-UNNAMED -cp client.jar net.minecraft.client.Main");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(process.StartInfo.Arguments, Does.Contain("--enable-native-access=ALL-UNNAMED"));
+    }
+
+    [Test]
+    public async Task GetProcess_DoesNotRewriteUntouchedQuotedArguments()
+    {
+        var javaPath = CreateJavaStub();
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            "-Dcustom.path=\"folder with spaces\" -cp \"client jar.jar\" net.minecraft.client.Main");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(process.StartInfo.Arguments, Does.Contain("-Dcustom.path=\"folder with spaces\""));
+        Assert.That(process.StartInfo.Arguments, Does.Contain("-cp \"client jar.jar\""));
+    }
+
+    [Test]
+    public async Task GetProcess_RemovesUntrustedJavaAgentButKeepsAuthlibInjector()
+    {
+        var javaPath = CreateJavaStub();
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            "-javaagent:C:\\temp\\evil.jar -javaagent:{localPath}\\clients\\authlib-injector.jar=https://example.com -cp client.jar net.minecraft.client.Main");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(process.StartInfo.Arguments, Does.Not.Contain("evil.jar"));
+        Assert.That(process.StartInfo.Arguments, Does.Contain("authlib-injector.jar"));
+    }
+
+    [Test]
+    public async Task GetProcess_RemovesDangerousEnvironmentVariables()
+    {
+        Environment.SetEnvironmentVariable("JAVA_TOOL_OPTIONS", "-agentpath:C:\\temp\\inject.dll");
+        Environment.SetEnvironmentVariable("LD_PRELOAD", "/tmp/inject.so");
+        Environment.SetEnvironmentVariable("DYLD_INSERT_LIBRARIES", "/tmp/inject.dylib");
+
+        try
+        {
+            var javaPath = CreateJavaStub();
+            var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+            var profile = CreateProfile(javaPath, "-cp client.jar net.minecraft.client.Main");
+
+            var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+            Assert.That(process.StartInfo.Environment.ContainsKey("JAVA_TOOL_OPTIONS"), Is.False);
+            Assert.That(process.StartInfo.Environment.ContainsKey("LD_PRELOAD"), Is.False);
+            Assert.That(process.StartInfo.Environment.ContainsKey("DYLD_INSERT_LIBRARIES"), Is.False);
+            Assert.That(process.StartInfo.Environment["PATH"], Does.StartWith(Path.GetDirectoryName(javaPath)!));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JAVA_TOOL_OPTIONS", null);
+            Environment.SetEnvironmentVariable("LD_PRELOAD", null);
+            Environment.SetEnvironmentVariable("DYLD_INSERT_LIBRARIES", null);
+        }
+    }
+
     private string CreateJavaStub()
     {
         var javaPath = Path.Combine(_rootDirectory, "runtime", "bin", "java.exe");

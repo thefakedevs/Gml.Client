@@ -7,7 +7,7 @@ using Gml.Dto.Files;
 
 namespace Gml.Client.Helpers;
 
-public class ProfileFileWatcher
+public class ProfileFileWatcher : IDisposable
 {
     private readonly string _directory;
     private readonly FileSystemWatcher _fileSystemWatcher;
@@ -16,20 +16,21 @@ public class ProfileFileWatcher
     public ProfileFileWatcher(string directory, List<ProfileFileReadDto> allowedFiles, Process process,
         bool needKill = true)
     {
-        _directory = directory;
+        Directory.CreateDirectory(directory);
+        _directory = Path.GetFullPath(directory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         _needKill = needKill;
-
-        if (!Directory.Exists(directory)) Directory.CreateDirectory(directory);
         AllowFiles = allowedFiles;
         Process = process;
         _fileSystemWatcher = new FileSystemWatcher
         {
-            Path = directory,
+            Path = _directory,
             IncludeSubdirectories = false,
             EnableRaisingEvents = true
         };
 
         _fileSystemWatcher.Created += OnNewFileCreated;
+        _fileSystemWatcher.Renamed += OnNewFileRenamed;
     }
 
     public Process Process { get; set; }
@@ -41,21 +42,49 @@ public class ProfileFileWatcher
 
     private void OnNewFileCreated(object sender, FileSystemEventArgs e)
     {
-        if (!e.FullPath.StartsWith(_directory) ||
-            AllowFiles.Any(c => e.FullPath.Equals(
-                Path.Combine(_directory, Path.GetFileName(SystemIoProcedures.NormalizePath(c.Directory))),
-                StringComparison.OrdinalIgnoreCase))) return;
+        HandleFileAdded(e.FullPath);
+    }
 
-        FileAdded?.Invoke(this, e.FullPath);
+    private void OnNewFileRenamed(object sender, RenamedEventArgs e)
+    {
+        HandleFileAdded(e.FullPath);
+    }
+
+    private void HandleFileAdded(string fullPath)
+    {
+        if (!IsInsideWatchedDirectory(fullPath) || IsAllowedFile(fullPath)) return;
+
+        FileAdded?.Invoke(this, fullPath);
 
         if (_needKill)
             try
             {
                 Process.Kill();
             }
-            catch (InvalidOperationException ex)
+            catch (InvalidOperationException)
             {
                 // Ignore
             }
+    }
+
+    private bool IsInsideWatchedDirectory(string fullPath)
+    {
+        return NativeLibrarySecurity.IsPathInsideDirectory(_directory, fullPath);
+    }
+
+    private bool IsAllowedFile(string fullPath)
+    {
+        var normalizedPath = Path.GetFullPath(fullPath);
+
+        return AllowFiles.Any(c => normalizedPath.Equals(
+            Path.Combine(_directory, Path.GetFileName(SystemIoProcedures.NormalizePath(c.Directory))),
+            NativeLibrarySecurity.PathComparison));
+    }
+
+    public void Dispose()
+    {
+        _fileSystemWatcher.Created -= OnNewFileCreated;
+        _fileSystemWatcher.Renamed -= OnNewFileRenamed;
+        _fileSystemWatcher.Dispose();
     }
 }
