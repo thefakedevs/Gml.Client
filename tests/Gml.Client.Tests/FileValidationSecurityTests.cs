@@ -179,6 +179,38 @@ public class FileValidationSecurityTests
         Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain("shared data/libraries/other/mod/libother.so"));
     }
 
+    [Test]
+    public async Task ValidateFilesAsync_DoesNotFailWhenManifestNativeLibraryIsAlreadyCoveredByRuntimeScan()
+    {
+        const string content = "runtime native";
+        var localPath = Path.Combine(
+            _rootDirectory,
+            "shared data",
+            "runtime",
+            "windows-x64",
+            "java-runtime-gamma",
+            "bin",
+            "api-ms-win-core-console-l1-1-0.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, content);
+
+        var profile = CreateProfile(new ProfileFileReadDto
+        {
+            Name = "api-ms-win-core-console-l1-1-0.dll",
+            Directory = "shared data/runtime/windows-x64/java-runtime-gamma/bin/api-ms-win-core-console-l1-1-0.dll",
+            Size = content.Length,
+            Hash = Sha1(localPath)
+        });
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain(
+            "shared data/runtime/windows-x64/java-runtime-gamma/bin/api-ms-win-core-console-l1-1-0.dll"));
+        Assert.That(result.ToUpdate.Select(file => Normalize(file.Directory)), Does.Not.Contain(
+            "shared data/runtime/windows-x64/java-runtime-gamma/bin/api-ms-win-core-console-l1-1-0.dll"));
+    }
+
     private static ProfileReadInfoDto CreateProfile(params ProfileFileReadDto[] files)
     {
         return new ProfileReadInfoDto

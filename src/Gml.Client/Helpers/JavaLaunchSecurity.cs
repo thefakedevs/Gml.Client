@@ -56,21 +56,9 @@ internal static class JavaLaunchSecurity
             .Select(argument => argument!)
             .ToList();
 
-        sanitizedArguments.Add(DisableSelfAttachArgument);
-        sanitizedArguments.Add(DisableAttachMechanismArgument);
+        InsertJavaSecurityArguments(sanitizedArguments);
 
-        return string.Join(" ", sanitizedArguments);
-    }
-
-    internal static IReadOnlyCollection<string> GetAllowedNativePathDirectories(
-        string arguments,
-        string installationDirectory,
-        string workingDirectory)
-    {
-        return Tokenize(arguments)
-            .SelectMany(argument => GetSafeNativePaths(argument.Value, installationDirectory, workingDirectory))
-            .Distinct(NativeLibrarySecurity.PathComparer)
-            .ToArray();
+        return string.Join(" ", sanitizedArguments.Select(argument => argument.Original));
     }
 
     internal static void HardenEnvironment(ProcessStartInfo startInfo, string installationDirectory)
@@ -86,7 +74,74 @@ internal static class JavaLaunchSecurity
         SetEnvironmentVariable(startInfo, "PATH", BuildSafePath(javaDirectory, installationDirectory, startInfo.Environment));
     }
 
-    private static string? SanitizeArgument(CommandLineArgument argument, string installationDirectory, string workingDirectory)
+    private static void InsertJavaSecurityArguments(List<CommandLineArgument> arguments)
+    {
+        var insertIndex = GetApplicationArgumentIndex(arguments);
+
+        arguments.Insert(insertIndex, new CommandLineArgument(DisableSelfAttachArgument, DisableSelfAttachArgument));
+        arguments.Insert(insertIndex + 1, new CommandLineArgument(DisableAttachMechanismArgument, DisableAttachMechanismArgument));
+    }
+
+    private static int GetApplicationArgumentIndex(IReadOnlyList<CommandLineArgument> arguments)
+    {
+        var skipNext = false;
+
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            var value = arguments[index].Value;
+
+            if (skipNext)
+            {
+                skipNext = false;
+                continue;
+            }
+
+            if (IsApplicationLauncherOption(value) || value.StartsWith("@", StringComparison.Ordinal))
+            {
+                return index;
+            }
+
+            if (IsJavaOptionWithSeparateValue(value))
+            {
+                skipNext = true;
+                continue;
+            }
+
+            if (value.StartsWith("-", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            return index;
+        }
+
+        return arguments.Count;
+    }
+
+    private static bool IsApplicationLauncherOption(string argument)
+    {
+        return argument.Equals("-jar", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("-m", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--module", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsJavaOptionWithSeparateValue(string argument)
+    {
+        return argument.Equals("-cp", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("-classpath", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--class-path", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("-p", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--module-path", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--upgrade-module-path", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--add-modules", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--limit-modules", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--add-exports", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--add-opens", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--add-reads", StringComparison.OrdinalIgnoreCase) ||
+               argument.Equals("--patch-module", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static CommandLineArgument? SanitizeArgument(CommandLineArgument argument, string installationDirectory, string workingDirectory)
     {
         if (DangerousExactArguments.Any(item => item.Equals(argument.Value, StringComparison.OrdinalIgnoreCase)))
         {
@@ -95,15 +150,17 @@ internal static class JavaLaunchSecurity
 
         if (TrySanitizeNativePathArgument(argument.Value, installationDirectory, workingDirectory, out var sanitizedNativePathArgument))
         {
-            return sanitizedNativePathArgument is null ? null : QuoteArgument(sanitizedNativePathArgument);
+            return sanitizedNativePathArgument is null
+                ? null
+                : new CommandLineArgument(QuoteArgument(sanitizedNativePathArgument), sanitizedNativePathArgument);
         }
 
         if (DangerousArgumentPrefixes.Any(prefix => argument.Value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
         {
-            return IsAllowedJavaAgent(argument.Value, installationDirectory, workingDirectory) ? argument.Original : null;
+            return IsAllowedJavaAgent(argument.Value, installationDirectory, workingDirectory) ? argument : null;
         }
 
-        return argument.Original;
+        return argument;
     }
 
     private static bool IsAllowedJavaAgent(string argument, string installationDirectory, string workingDirectory)

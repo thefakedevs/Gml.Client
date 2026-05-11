@@ -38,7 +38,43 @@ public class JavaSecurityArgumentsTests
     }
 
     [Test]
-    public async Task GetProcess_AppendsDisableAttachMechanismAfterProfileArguments()
+    public async Task GetProcess_InsertsAttachApiDisableArgumentsBeforeMainClass()
+    {
+        var javaPath = CreateJavaStub();
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            "-Xmx1G -cp client.jar cpw.mods.bootstraplauncher.BootstrapLauncher --username player --launchTarget forgeclient");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(
+            process.StartInfo.Arguments.IndexOf("-Djdk.attach.allowAttachSelf=false", StringComparison.Ordinal),
+            Is.LessThan(process.StartInfo.Arguments.IndexOf("cpw.mods.bootstraplauncher.BootstrapLauncher", StringComparison.Ordinal)));
+        Assert.That(
+            process.StartInfo.Arguments.IndexOf("-XX:+DisableAttachMechanism", StringComparison.Ordinal),
+            Is.LessThan(process.StartInfo.Arguments.IndexOf("cpw.mods.bootstraplauncher.BootstrapLauncher", StringComparison.Ordinal)));
+        Assert.That(
+            process.StartInfo.Arguments.IndexOf("-XX:+DisableAttachMechanism", StringComparison.Ordinal),
+            Is.GreaterThan(process.StartInfo.Arguments.IndexOf("client.jar", StringComparison.Ordinal)));
+    }
+
+    [Test]
+    public async Task GetProcess_InsertsAttachApiDisableArgumentsBeforeJarLauncher()
+    {
+        var javaPath = CreateJavaStub();
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(javaPath, "-Xmx1G -jar server.jar --nogui");
+
+        var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        Assert.That(
+            process.StartInfo.Arguments.IndexOf("-XX:+DisableAttachMechanism", StringComparison.Ordinal),
+            Is.LessThan(process.StartInfo.Arguments.IndexOf("-jar server.jar", StringComparison.Ordinal)));
+    }
+
+    [Test]
+    public async Task GetProcess_AppendsDisableAttachMechanismAfterUnsafeEnableArgument()
     {
         var javaPath = CreateJavaStub();
         var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
@@ -66,7 +102,10 @@ public class JavaSecurityArgumentsTests
         Assert.That(process.StartInfo.Arguments, Does.Not.Contain("-agentlib:"));
         Assert.That(process.StartInfo.Arguments, Does.Not.Contain("-Xrun"));
         Assert.That(process.StartInfo.Arguments, Does.Not.Contain("-Djava.library.path="));
-        Assert.That(process.StartInfo.Arguments, Does.Contain("-cp client.jar net.minecraft.client.Main"));
+        Assert.That(process.StartInfo.Arguments, Does.Contain("-cp client.jar"));
+        Assert.That(
+            process.StartInfo.Arguments.IndexOf("-XX:+DisableAttachMechanism", StringComparison.Ordinal),
+            Is.LessThan(process.StartInfo.Arguments.IndexOf("net.minecraft.client.Main", StringComparison.Ordinal)));
     }
 
     [Test]
@@ -100,6 +139,28 @@ public class JavaSecurityArgumentsTests
         var process = await api.GetProcess(profile, _rootDirectory, OsType.Windows);
 
         Assert.That(process.StartInfo.Arguments, Does.Contain(profileNativesPath));
+    }
+
+    [Test]
+    public async Task GetProcess_DoesNotCreateKillWatcherForRuntimeNativeExtractionDirectory()
+    {
+        var javaPath = CreateJavaStub();
+        var profileNativesPath = Path.Combine(_rootDirectory, "game data", "test", "natives");
+        Directory.CreateDirectory(profileNativesPath);
+        var api = new ApiProcedures(new HttpClient { BaseAddress = new Uri("https://example.com") }, OsType.Windows);
+        var profile = CreateProfile(
+            javaPath,
+            "-Djava.library.path=natives -Dorg.lwjgl.system.SharedLibraryExtractPath=natives -cp client.jar net.minecraft.client.Main");
+
+        await api.GetProcess(profile, _rootDirectory, OsType.Windows);
+
+        var watchersField = typeof(ApiProcedures).GetField(
+            "_fileWatchers",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var watchers = (System.Collections.IDictionary)watchersField!.GetValue(api)!;
+        var profileWatchers = (System.Collections.ICollection)watchers["test"]!;
+
+        Assert.That(profileWatchers.Count, Is.EqualTo(1));
     }
 
     [Test]

@@ -35,7 +35,11 @@ public class BaseFileUpdateHandler : IFileUpdateHandler
 
         var libraryFiles = GetCurrentProfileNativeLibraryFiles(profileInfo, rootDirectory);
 
-        foreach (var filePath in files.Concat(assetsFiles).Concat(runtimeFiles).Concat(libraryFiles))
+        foreach (var filePath in files
+                     .Concat(assetsFiles)
+                     .Concat(runtimeFiles)
+                     .Concat(libraryFiles)
+                     .Distinct(NativeLibrarySecurity.PathComparer))
         {
             var relativePath = Path.GetRelativePath(rootDirectory, filePath);
             var fileInfo = new FileInfo(filePath);

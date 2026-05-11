@@ -22,10 +22,14 @@ public class HashValidationDecorator : IFileUpdateHandler
         var result = await _handler.ValidateFilesAsync(profileInfo, rootDirectory);
         var filesToUpdate = new ConcurrentBag<ProfileFileReadDto>();
         var filesToDelete = new ConcurrentDictionary<string, ProfileFileReadDto>(
-            result.FilesToDelete.ToDictionary(
-                f => SystemIoProcedures.NormalizePath(f.Directory),
-                f => f
-            )
+            result.FilesToDelete
+                .GroupBy(
+                    f => SystemIoProcedures.NormalizePath(f.Directory),
+                    NativeLibrarySecurity.PathComparer)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.First()
+                )
         );
         var files = result.FilesToUpdate.ToList();
 

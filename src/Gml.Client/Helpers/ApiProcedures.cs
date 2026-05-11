@@ -327,10 +327,6 @@ public class ApiProcedures
         newWatchers.Add(modsWatcher);
 
         var nativeDirectories = GetNativeFileDirectories(profile.Files, installationDirectory)
-            .Concat(JavaLaunchSecurity.GetAllowedNativePathDirectories(
-                profile.Arguments,
-                installationDirectory,
-                profilePath))
             .Where(Directory.Exists)
             .Distinct(NativeLibrarySecurity.PathComparer);
 
