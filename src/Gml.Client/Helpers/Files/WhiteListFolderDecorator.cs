@@ -51,12 +51,30 @@ public class WhiteListFolderDecorator : IFileUpdateHandler
         string whiteListFolder)
     {
         var normalizedFilePath = GetFullNormalizedPath(rootDirectory, filePath);
-        var normalizedWhiteListPath = GetFullNormalizedPath(rootDirectory, Path.Combine(profilePath, whiteListFolder));
+        var normalizedWhiteListPath = GetFullNormalizedPath(
+            rootDirectory,
+            ResolveWhiteListFolderPath(profilePath, whiteListFolder));
 
         return normalizedFilePath.Equals(normalizedWhiteListPath, NativeLibrarySecurity.PathComparison) ||
                normalizedFilePath.StartsWith(
                    normalizedWhiteListPath + Path.DirectorySeparatorChar,
                    NativeLibrarySecurity.PathComparison);
+    }
+
+    private static string ResolveWhiteListFolderPath(string profilePath, string whiteListFolder)
+    {
+        var normalizedProfilePath = SystemIoProcedures.NormalizePath(profilePath);
+        var normalizedWhiteListFolder = SystemIoProcedures.NormalizePath(whiteListFolder);
+
+        if (normalizedWhiteListFolder.Equals(normalizedProfilePath, NativeLibrarySecurity.PathComparison) ||
+            normalizedWhiteListFolder.StartsWith(
+                normalizedProfilePath + Path.DirectorySeparatorChar,
+                NativeLibrarySecurity.PathComparison))
+        {
+            return normalizedWhiteListFolder;
+        }
+
+        return Path.Combine(normalizedProfilePath, normalizedWhiteListFolder);
     }
 
     private static string GetFullNormalizedPath(string rootDirectory, string path)

@@ -81,6 +81,38 @@ public class FileValidationSecurityTests
     }
 
     [Test]
+    public async Task ValidateFilesAsync_KeepsFilesInRootRelativeWhiteListFolder()
+    {
+        var localPath = Path.Combine(_rootDirectory, "game data", "test", "logs", "latest.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "local log");
+
+        var profile = CreateProfile();
+        profile.WhiteListFolders = [new ProfileFolderReadDto { Path = "game data/test/logs" }];
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain("game data/test/logs/latest.log"));
+    }
+
+    [Test]
+    public async Task ValidateFilesAsync_KeepsFilesInProfileRelativeWhiteListFolder()
+    {
+        var localPath = Path.Combine(_rootDirectory, "game data", "test", "logs", "latest.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "local log");
+
+        var profile = CreateProfile();
+        profile.WhiteListFolders = [new ProfileFolderReadDto { Path = "logs" }];
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain("game data/test/logs/latest.log"));
+    }
+
+    [Test]
     public async Task ValidateFilesAsync_DoesNotKeepUnknownJarWhenModsFolderIsWhitelisted()
     {
         var localPath = Path.Combine(_rootDirectory, "game data", "test", "mods", "foreign.jar");
