@@ -30,6 +30,7 @@ public interface IGmlClientManager : IDisposable
     Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfo(ProfileCreateInfoDto profileDto);
     Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfoOffline(ProfileCreateInfoDto profileDto);
     public Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false);
+    Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo);
     Task DownloadNotInstalledFiles(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken);
     Task<(ILauncherUser User, string Message, IEnumerable<string> Details)> Auth(string login, string password, string hwid);
     Task<(ILauncherUser User, string Message, IEnumerable<string> Details)> Auth(string accessToken);

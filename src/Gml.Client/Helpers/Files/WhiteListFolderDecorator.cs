@@ -22,7 +22,7 @@ public class WhiteListFolderDecorator : IFileUpdateHandler
         var result = await _handler.ValidateFilesAsync(profileInfo, rootDirectory);
 
         result.FilesToDelete = result.FilesToDelete.Where(file =>
-            IsManagedGameBinary(profileInfo, file) ||
+            ManagedGameFileSecurity.IsManagedExecutable(file) ||
             !profileInfo.WhiteListFolders.Any(folder =>
                 IsPathInWhiteListFolder(rootDirectory, file.Directory, profileInfo.ReleativePath, folder.Path))
 
@@ -32,7 +32,9 @@ public class WhiteListFolderDecorator : IFileUpdateHandler
         {
             var fullPath = Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(file.Directory));
 
-            return FileNotExists(fullPath) || IsManagedGameBinary(profileInfo, file) || NotExistsInWhiteList(profileInfo, file);
+            return FileNotExists(fullPath) ||
+                   ManagedGameFileSecurity.IsManagedExecutable(file) ||
+                   NotExistsInWhiteList(profileInfo, file);
         });
 
         return result;
@@ -81,19 +83,6 @@ public class WhiteListFolderDecorator : IFileUpdateHandler
     {
         return Path.GetFullPath(Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(path)))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-    }
-
-    private static bool IsManagedGameBinary(ProfileReadInfoDto profileInfo, ProfileFileReadDto file)
-    {
-        var normalizedPath = SystemIoProcedures.NormalizePath(file.Directory);
-        var modsPath = SystemIoProcedures.NormalizePath(Path.Combine(profileInfo.ReleativePath, "mods"));
-        var isJar = normalizedPath.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ||
-                    normalizedPath.EndsWith(".jar.disabled", StringComparison.OrdinalIgnoreCase);
-
-        return NativeLibrarySecurity.IsNativeLibrary(normalizedPath) ||
-                (isJar &&
-                (normalizedPath.Equals(modsPath, NativeLibrarySecurity.PathComparison) ||
-                 normalizedPath.StartsWith(modsPath + Path.DirectorySeparatorChar, NativeLibrarySecurity.PathComparison)));
     }
 
     private static bool FileNotExists(string fullPath)

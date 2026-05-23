@@ -129,6 +129,57 @@ public class FileValidationSecurityTests
     }
 
     [Test]
+    public async Task ValidateFilesAsync_DoesNotKeepUnknownJarWhenWhiteListFileIncludesIt()
+    {
+        var localPath = Path.Combine(_rootDirectory, "game data", "test", "mods", "foreign.jar");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "foreign mod");
+
+        var profile = CreateProfile();
+        profile.WhiteListFiles =
+        [
+            new ProfileFileReadDto { Directory = "game data/test/mods/foreign.jar" }
+        ];
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Contain("game data/test/mods/foreign.jar"));
+    }
+
+    [Test]
+    public async Task ValidateFilesAsync_DoesNotKeepUnknownJarWhenLibrariesFolderIsWhitelisted()
+    {
+        var localPath = Path.Combine(_rootDirectory, "game data", "test", "libraries", "custom", "foreign.jar");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "foreign library");
+
+        var profile = CreateProfile();
+        profile.WhiteListFolders = [new ProfileFolderReadDto { Path = "libraries" }];
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Contain("game data/test/libraries/custom/foreign.jar"));
+    }
+
+    [Test]
+    public async Task ValidateFilesAsync_DoesNotKeepUnknownJarWhenLoaderAddonFolderIsWhitelisted()
+    {
+        var localPath = Path.Combine(_rootDirectory, "game data", "test", "labymod", "addons", "foreign.jar");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "foreign addon");
+
+        var profile = CreateProfile();
+        profile.WhiteListFolders = [new ProfileFolderReadDto { Path = "labymod/addons" }];
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Contain("game data/test/labymod/addons/foreign.jar"));
+    }
+
+    [Test]
     public async Task ValidateFilesAsync_DoesNotKeepUnknownNativeLibraryWhenFolderIsWhitelisted()
     {
         var localPath = Path.Combine(_rootDirectory, "game data", "test", "natives", "inject.dll");
@@ -209,6 +260,51 @@ public class FileValidationSecurityTests
         var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
 
         Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain("shared data/libraries/other/mod/libother.so"));
+    }
+
+    [Test]
+    public async Task ValidateFilesAsync_DeletesUnknownSharedLibraryJarNextToManifestLibrary()
+    {
+        var localPath = Path.Combine(_rootDirectory, "shared data", "libraries", "org", "example", "inject.jar");
+        var officialPath = Path.Combine(_rootDirectory, "shared data", "libraries", "org", "example", "official.jar");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "foreign library");
+        await File.WriteAllTextAsync(officialPath, "official library");
+
+        var profile = CreateProfile(new ProfileFileReadDto
+        {
+            Name = "official.jar",
+            Directory = "shared data/libraries/org/example/official.jar",
+            Size = "official library".Length,
+            Hash = Sha1(officialPath)
+        });
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Contain("shared data/libraries/org/example/inject.jar"));
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain("shared data/libraries/org/example/official.jar"));
+    }
+
+    [Test]
+    public async Task ValidateFilesAsync_DoesNotDeleteSharedLibraryJarFromAnotherDirectory()
+    {
+        var localPath = Path.Combine(_rootDirectory, "shared data", "libraries", "other", "profile", "other.jar");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "other profile library");
+
+        var profile = CreateProfile(new ProfileFileReadDto
+        {
+            Name = "official.jar",
+            Directory = "shared data/libraries/org/example/official.jar",
+            Size = 0,
+            Hash = string.Empty
+        });
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+
+        var result = await procedures.ValidateFilesAsync(profile, _rootDirectory);
+
+        Assert.That(result.ToDelete.Select(file => Normalize(file.Directory)), Does.Not.Contain("shared data/libraries/other/profile/other.jar"));
     }
 
     [Test]

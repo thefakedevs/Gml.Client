@@ -12,6 +12,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using DiscordRPC;
+using Gml.Client.Helpers.Files;
 using Gml.Client.Interfaces;
 using Gml.Client.Models;
 using Gml.Domains.Launcher;
@@ -211,7 +212,9 @@ public class ApiProcedures
 #if DEBUG
         Debug.WriteLine("Calling GetAllowFiles()");
 #endif
-        return profileDto.Files.Where(c => c.Directory.Contains(@"\mods\") || c.Directory.Contains("/mods/")).ToList();
+        return profileDto.Files
+            .Where(ManagedGameFileSecurity.IsManagedExecutable)
+            .ToList();
     }
 
     private Process GetStartProcess(ProfileReadInfoDto profileDto, string installationDirectory, OsType osType, bool isOffline = false)
@@ -322,9 +325,41 @@ public class ApiProcedures
         }
 
         var newWatchers = new List<ProfileFileWatcher>();
-        var modsWatcher = new ProfileFileWatcher(Path.Combine(profilePath, "mods"), allowFiles, process);
-        modsWatcher.FileAdded += (sender, args) => FileAdded?.Invoke(sender, args);
-        newWatchers.Add(modsWatcher);
+
+        AddWatcherIfDirectoryExists(
+            newWatchers,
+            Path.Combine(profilePath, "mods"),
+            allowFiles,
+            process,
+            includeSubdirectories: true,
+            createIfMissing: true);
+
+        AddWatcherIfDirectoryExists(
+            newWatchers,
+            Path.Combine(profilePath, "libraries"),
+            allowFiles,
+            process,
+            includeSubdirectories: true,
+            createIfMissing: false);
+
+        AddWatcherIfDirectoryExists(
+            newWatchers,
+            Path.Combine(installationDirectory, "shared data", "libraries", "custom"),
+            allowFiles,
+            process,
+            includeSubdirectories: true,
+            createIfMissing: false);
+
+        foreach (var sharedLibraryDirectory in GetSharedLibraryDirectories(profile.Files, installationDirectory))
+        {
+            AddWatcherIfDirectoryExists(
+                newWatchers,
+                sharedLibraryDirectory,
+                allowFiles,
+                process,
+                includeSubdirectories: false,
+                createIfMissing: false);
+        }
 
         var nativeDirectories = GetNativeFileDirectories(profile.Files, installationDirectory)
             .Where(Directory.Exists)
@@ -339,18 +374,61 @@ public class ApiProcedures
                     Path.Combine(installationDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
                 .ToList();
 
-            var nativeWatcher = new ProfileFileWatcher(nativeDirectory, nativeFiles, process);
-            nativeWatcher.FileAdded += (sender, args) => FileAdded?.Invoke(sender, args);
-            newWatchers.Add(nativeWatcher);
+            AddWatcherIfDirectoryExists(
+                newWatchers,
+                nativeDirectory,
+                nativeFiles,
+                process,
+                includeSubdirectories: false,
+                createIfMissing: false);
         }
 
         _fileWatchers[profile.ProfileName] = newWatchers;
+    }
+
+    private void AddWatcherIfDirectoryExists(
+        ICollection<ProfileFileWatcher> watchers,
+        string directory,
+        List<ProfileFileReadDto> allowFiles,
+        Process process,
+        bool includeSubdirectories,
+        bool createIfMissing)
+    {
+        if (!Directory.Exists(directory))
+        {
+            if (!createIfMissing)
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(directory);
+        }
+
+        if (watchers.Any(watcher => NativeLibrarySecurity.IsPathInsideDirectory(directory, watcher.Directory)))
+        {
+            return;
+        }
+
+        var fileWatcher = new ProfileFileWatcher(directory, allowFiles, process, includeSubdirectories: includeSubdirectories);
+        fileWatcher.FileAdded += (sender, args) => FileAdded?.Invoke(sender, args);
+        watchers.Add(fileWatcher);
     }
 
     private static IEnumerable<string> GetNativeFileDirectories(IEnumerable<ProfileFileReadDto> files, string installationDirectory)
     {
         return files
             .Where(file => NativeLibrarySecurity.IsNativeLibrary(file.Directory))
+            .Select(file => Path.GetDirectoryName(
+                Path.Combine(installationDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+            .Where(directory => !string.IsNullOrWhiteSpace(directory))
+            .Select(directory => Path.GetFullPath(directory!))
+            .Distinct(NativeLibrarySecurity.PathComparer);
+    }
+
+    private static IEnumerable<string> GetSharedLibraryDirectories(IEnumerable<ProfileFileReadDto> files, string installationDirectory)
+    {
+        return files
+            .Where(ManagedGameFileSecurity.IsSharedLibraryFile)
             .Select(file => Path.GetDirectoryName(
                 Path.Combine(installationDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
             .Where(directory => !string.IsNullOrWhiteSpace(directory))

@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using Gml.Dto.Files;
 
 namespace Gml.Client.Helpers;
@@ -14,9 +13,10 @@ public class ProfileFileWatcher : IDisposable
     private readonly bool _needKill;
 
     public ProfileFileWatcher(string directory, List<ProfileFileReadDto> allowedFiles, Process process,
-        bool needKill = true)
+        bool needKill = true,
+        bool includeSubdirectories = false)
     {
-        Directory.CreateDirectory(directory);
+        System.IO.Directory.CreateDirectory(directory);
         _directory = Path.GetFullPath(directory)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         _needKill = needKill;
@@ -25,34 +25,54 @@ public class ProfileFileWatcher : IDisposable
         _fileSystemWatcher = new FileSystemWatcher
         {
             Path = _directory,
-            IncludeSubdirectories = false,
+            IncludeSubdirectories = includeSubdirectories,
+            NotifyFilter = NotifyFilters.FileName |
+                           NotifyFilters.DirectoryName |
+                           NotifyFilters.Size |
+                           NotifyFilters.LastWrite |
+                           NotifyFilters.CreationTime,
             EnableRaisingEvents = true
         };
 
-        _fileSystemWatcher.Created += OnNewFileCreated;
-        _fileSystemWatcher.Renamed += OnNewFileRenamed;
+        _fileSystemWatcher.Created += OnFileCreated;
+        _fileSystemWatcher.Changed += OnFileChanged;
+        _fileSystemWatcher.Deleted += OnFileDeleted;
+        _fileSystemWatcher.Renamed += OnFileRenamed;
     }
 
     public Process Process { get; set; }
 
     public List<ProfileFileReadDto> AllowFiles { get; set; }
 
+    internal string Directory => _directory;
+
     internal event EventHandler<string>? FileAdded;
 
 
-    private void OnNewFileCreated(object sender, FileSystemEventArgs e)
+    private void OnFileCreated(object sender, FileSystemEventArgs e)
     {
-        HandleFileAdded(e.FullPath);
+        HandleFileChanged(e.FullPath);
     }
 
-    private void OnNewFileRenamed(object sender, RenamedEventArgs e)
+    private void OnFileChanged(object sender, FileSystemEventArgs e)
     {
-        HandleFileAdded(e.FullPath);
+        HandleFileChanged(e.FullPath);
     }
 
-    private void HandleFileAdded(string fullPath)
+    private void OnFileDeleted(object sender, FileSystemEventArgs e)
     {
-        if (!IsInsideWatchedDirectory(fullPath) || IsAllowedFile(fullPath)) return;
+        HandleFileChanged(e.FullPath);
+    }
+
+    private void OnFileRenamed(object sender, RenamedEventArgs e)
+    {
+        HandleFileChanged(e.OldFullPath);
+        HandleFileChanged(e.FullPath);
+    }
+
+    private void HandleFileChanged(string fullPath)
+    {
+        if (!IsInsideWatchedDirectory(fullPath)) return;
 
         FileAdded?.Invoke(this, fullPath);
 
@@ -72,19 +92,12 @@ public class ProfileFileWatcher : IDisposable
         return NativeLibrarySecurity.IsPathInsideDirectory(_directory, fullPath);
     }
 
-    private bool IsAllowedFile(string fullPath)
-    {
-        var normalizedPath = Path.GetFullPath(fullPath);
-
-        return AllowFiles.Any(c => normalizedPath.Equals(
-            Path.Combine(_directory, Path.GetFileName(SystemIoProcedures.NormalizePath(c.Directory))),
-            NativeLibrarySecurity.PathComparison));
-    }
-
     public void Dispose()
     {
-        _fileSystemWatcher.Created -= OnNewFileCreated;
-        _fileSystemWatcher.Renamed -= OnNewFileRenamed;
+        _fileSystemWatcher.Created -= OnFileCreated;
+        _fileSystemWatcher.Changed -= OnFileChanged;
+        _fileSystemWatcher.Deleted -= OnFileDeleted;
+        _fileSystemWatcher.Renamed -= OnFileRenamed;
         _fileSystemWatcher.Dispose();
     }
 }

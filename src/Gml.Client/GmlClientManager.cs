@@ -16,6 +16,7 @@ using System.Reactive.Subjects;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Gml.Client.Helpers.Files;
 using Gml.Client.Interfaces;
 using Gml.Dto.Files;
 using Gml.Dto.Messages;
@@ -244,9 +245,16 @@ public class GmlClientManager : IGmlClientManager
         }
     }
 
-    public Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false)
+    public async Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false)
     {
-        return _apiProcedures.GetProcess(profileDto, InstallationDirectory, osType, isOffline);
+        await ValidateClientIntegrity(profileDto);
+
+        return await _apiProcedures.GetProcess(profileDto, InstallationDirectory, osType, isOffline);
+    }
+
+    public Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo)
+    {
+        return EnsureManagedClientFilesAreCurrent(profileInfo);
     }
 
     public async Task DownloadNotInstalledFiles(ProfileReadInfoDto profileInfo,
@@ -256,6 +264,25 @@ public class GmlClientManager : IGmlClientManager
 
         await _systemProcedures.RemoveFiles(InstallationDirectory, validateResult.ToDelete);
         await _apiProcedures.DownloadFiles(InstallationDirectory, validateResult.ToUpdate, 60, cancellationToken);
+    }
+
+    private async Task EnsureManagedClientFilesAreCurrent(ProfileReadInfoDto profileInfo)
+    {
+        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory);
+        var integrityViolations = validateResult.ToUpdate
+            .Concat(validateResult.ToDelete)
+            .Where(ManagedGameFileSecurity.IsManagedExecutable)
+            .Select(file => file.Directory)
+            .Distinct(NativeLibrarySecurity.PathComparer)
+            .ToArray();
+
+        if (integrityViolations.Length == 0)
+        {
+            return;
+        }
+
+        throw new FileLoadException(
+            $"Client executable files changed before launch: {string.Join(Environment.NewLine, integrityViolations)}");
     }
 
     private Task ValidateFilesBeforeInstall(ProfileReadInfoDto profileInfo)

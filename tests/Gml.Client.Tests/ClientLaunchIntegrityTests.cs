@@ -1,0 +1,91 @@
+using System.Diagnostics;
+using System.Reactive.Subjects;
+using Gml.Client;
+using Gml.Client.Interfaces;
+using Gml.Dto.Files;
+using Gml.Dto.Messages;
+using Gml.Dto.Profile;
+using Gml.Web.Api.Domains.System;
+
+namespace Gml.Client.Tests;
+
+public class ClientLaunchIntegrityTests
+{
+    private string _rootDirectory = string.Empty;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _rootDirectory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_rootDirectory);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (Directory.Exists(_rootDirectory))
+        {
+            Directory.Delete(_rootDirectory, true);
+        }
+    }
+
+    [Test]
+    public void GetProcess_BlocksLaunchWhenManifestModIsMissing()
+    {
+        var javaPath = Path.Combine(_rootDirectory, "runtime", "bin", "java.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(javaPath)!);
+        File.WriteAllText(javaPath, string.Empty);
+
+        var manager = new GmlClientManager(
+            _rootDirectory,
+            "https://example.com",
+            new TestGameLoader(),
+            "test",
+            OsType.Windows);
+
+        var profile = new ProfileReadInfoDto
+        {
+            ProfileName = "test",
+            ReleativePath = "game data/test",
+            JavaPath = javaPath,
+            Arguments = "-cp client.jar net.minecraft.client.Main",
+            Files =
+            [
+                new ProfileFileReadDto
+                {
+                    Name = "official.jar",
+                    Directory = "game data/test/mods/official.jar",
+                    Size = 10,
+                    Hash = "missing"
+                }
+            ],
+            WhiteListFiles = [],
+            WhiteListFolders = []
+        };
+
+        Assert.ThrowsAsync<FileLoadException>(async () => await manager.GetProcess(profile, OsType.Windows));
+    }
+
+    private sealed class TestGameLoader : IGameLoader
+    {
+        private readonly Subject<Process> _gameLaunched = new();
+
+        public IGmlClientManager Manager { get; set; } = null!;
+
+        public IObservable<Process> GameLaunched => _gameLaunched;
+
+        public Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo)
+        {
+            return Task.CompletedTask;
+        }
+
+        public Task StartGameAsync(ResponseMessage<ProfileReadInfoDto?>? profileInfo, bool isOnline)
+        {
+            return Task.CompletedTask;
+        }
+
+        public void ForceStop()
+        {
+        }
+    }
+}

@@ -33,7 +33,8 @@ public class BaseFileUpdateHandler : IFileUpdateHandler
             ? Directory.GetFiles(runtimePath, "*.*", SearchOption.AllDirectories)
             : [];
 
-        var libraryFiles = GetCurrentProfileNativeLibraryFiles(profileInfo, rootDirectory);
+        var libraryFiles = GetCurrentProfileNativeLibraryFiles(profileInfo, rootDirectory)
+            .Concat(GetCurrentProfileSharedLibraryExecutableFiles(profileInfo, rootDirectory));
 
         foreach (var filePath in files
                      .Concat(assetsFiles)
@@ -80,5 +81,28 @@ public class BaseFileUpdateHandler : IFileUpdateHandler
             .Select(directory => Path.GetFullPath(directory!))
             .Distinct(NativeLibrarySecurity.PathComparer)
             .SelectMany(directory => Directory.GetFiles(directory, "*.*", SearchOption.TopDirectoryOnly));
+    }
+
+    private static IEnumerable<string> GetCurrentProfileSharedLibraryExecutableFiles(
+        ProfileReadInfoDto profileInfo,
+        string rootDirectory)
+    {
+        var sharedLibraryDirectories = profileInfo.Files
+            .Where(ManagedGameFileSecurity.IsSharedLibraryFile)
+            .Select(file => Path.GetDirectoryName(
+                Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+            .Where(directory => !string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
+            .Select(directory => Path.GetFullPath(directory!));
+
+        var sharedCustomDirectory = Path.Combine(rootDirectory, "shared data", "libraries", "custom");
+        if (Directory.Exists(sharedCustomDirectory))
+        {
+            sharedLibraryDirectories = sharedLibraryDirectories.Append(Path.GetFullPath(sharedCustomDirectory));
+        }
+
+        return sharedLibraryDirectories
+            .Distinct(NativeLibrarySecurity.PathComparer)
+            .SelectMany(directory => Directory.GetFiles(directory, "*.*", SearchOption.TopDirectoryOnly))
+            .Where(ManagedGameFileSecurity.IsManagedExecutablePath);
     }
 }

@@ -21,8 +21,13 @@ public class WhiteListFileDecorator : IFileUpdateHandler
     {
         var result = await _handler.ValidateFilesAsync(profileInfo, rootDirectory);
 
-        result.FilesToDelete = result.FilesToDelete.Where(file => !ExistsInWhiteList(profileInfo, file));
-        result.FilesToUpdate = result.FilesToUpdate.Where(file => !FileExists(file, rootDirectory) || !ExistsInWhiteList(profileInfo, file));
+        result.FilesToDelete = result.FilesToDelete.Where(file =>
+            ManagedGameFileSecurity.IsManagedExecutable(file) ||
+            !ExistsInWhiteList(profileInfo, file));
+        result.FilesToUpdate = result.FilesToUpdate.Where(file =>
+            !FileExists(file, rootDirectory) ||
+            ManagedGameFileSecurity.IsManagedExecutable(file) ||
+            !ExistsInWhiteList(profileInfo, file));
 
         return result;
     }

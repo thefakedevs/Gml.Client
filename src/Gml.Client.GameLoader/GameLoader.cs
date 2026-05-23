@@ -94,6 +94,7 @@ public class GameLoader : IGameLoader
         //     true);
         //
         // return process;
+        await Manager.ValidateClientIntegrity(profile);
         _process.Start();
 
         _process.BeginOutputReadLine();
