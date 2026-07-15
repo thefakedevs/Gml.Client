@@ -18,6 +18,7 @@ public class GameLoader : IGameLoader
 {
     private ISubject<Process> _gameLaunched = new Subject<Process>();
     private Process? _process;
+    private IDisposable? _processLifetimeGuard;
     public IObservable<Process> GameLaunched => _gameLaunched.AsObservable();
 
     public Task StartGameAsync(ResponseMessage<ProfileReadInfoDto?>? profileInfo, bool isOnline)
@@ -97,14 +98,46 @@ public class GameLoader : IGameLoader
         await Manager.ValidateClientIntegrity(profile);
         _process.Start();
 
-        _process.BeginOutputReadLine();
-        _process.BeginErrorReadLine();
-        _gameLaunched.OnNext(_process);
+        try
+        {
+            _processLifetimeGuard = GameProcessLifetimeGuard.Attach(_process);
+        }
+        catch
+        {
+            TryKillProcess(_process);
+            throw;
+        }
+
+        try
+        {
+            _process.BeginOutputReadLine();
+            _process.BeginErrorReadLine();
+            _gameLaunched.OnNext(_process);
 
 #if NET8_0
-        await _process.WaitForExitAsync(cancellationToken);
+            await _process.WaitForExitAsync(cancellationToken);
 #endif
-        _process.WaitForExit();
+            _process.WaitForExit();
+        }
+        finally
+        {
+            _processLifetimeGuard.Dispose();
+            _processLifetimeGuard = null;
+        }
+    }
+
+    private static void TryKillProcess(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill();
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 
     public IGmlClientManager Manager { get; set; }
