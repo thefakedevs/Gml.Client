@@ -66,6 +66,29 @@ public class ClientLaunchIntegrityTests
         Assert.ThrowsAsync<FileLoadException>(async () => await manager.GetProcess(profile, OsType.Windows));
     }
 
+    [Test]
+    public void StartGameAsync_CancelsPreparationAndAllowsAnotherLaunch()
+    {
+        var loader = new CancellableGameLoader();
+        using var source = new CancellationTokenSource();
+        var profile = new ResponseMessage<ProfileReadInfoDto?> { Data = new ProfileReadInfoDto() };
+
+        var launch = loader.StartGameAsync(profile, true, source.Token);
+        source.Cancel();
+
+        Assert.That(launch.IsCanceled, Is.True);
+        Assert.That(loader.StartGameAsync(profile, false).IsCompletedSuccessfully, Is.True);
+    }
+
+    private sealed class CancellableGameLoader : GameLoader
+    {
+        protected override Task InitializeAsync(ProfileReadInfoDto profile, OsType osType, bool isOnline,
+            CancellationToken cancellationToken)
+        {
+            return isOnline ? Task.Delay(Timeout.Infinite, cancellationToken) : Task.CompletedTask;
+        }
+    }
+
     private sealed class TestGameLoader : IGameLoader
     {
         private readonly Subject<Process> _gameLaunched = new();
@@ -79,7 +102,8 @@ public class ClientLaunchIntegrityTests
             return Task.CompletedTask;
         }
 
-        public Task StartGameAsync(ResponseMessage<ProfileReadInfoDto?>? profileInfo, bool isOnline)
+        public Task StartGameAsync(ResponseMessage<ProfileReadInfoDto?>? profileInfo, bool isOnline,
+            CancellationToken cancellationToken = default)
         {
             return Task.CompletedTask;
         }

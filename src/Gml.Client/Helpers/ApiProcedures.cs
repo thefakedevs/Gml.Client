@@ -142,7 +142,8 @@ public class ApiProcedures
         throw new Exception("Failed to load profiles after maximum retry attempts.");
     }
 
-    public async Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfo(ProfileCreateInfoDto profileCreateInfoDto, string savePath = null)
+    public async Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfo(ProfileCreateInfoDto profileCreateInfoDto,
+        string savePath = null, CancellationToken cancellationToken = default)
     {
 #if DEBUG
         Debug.WriteLine("Calling GetProfileInfo()");
@@ -161,7 +162,7 @@ public class ApiProcedures
 
         clientMessage.Headers.Add("Authorization", profileCreateInfoDto.UserAccessToken);
 
-        var response = await _httpClient.SendAsync(clientMessage).ConfigureAwait(false);
+        var response = await _httpClient.SendAsync(clientMessage, cancellationToken).ConfigureAwait(false);
 
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
@@ -606,6 +607,10 @@ public class ApiProcedures
 #endif
                 return;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (IOException ex)
             {
 #if DEBUG
@@ -734,6 +739,10 @@ public class ApiProcedures
 #if DEBUG
             //Debug.WriteLine($"{_finishedFilesCount}/{_progressFilesCount} files downloaded [{file.Directory}].");
 #endif
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (IOException ex)
         {

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Threading.Tasks;
 using Gml.Dto.Files;
 using Gml.Dto.Profile;
@@ -11,10 +12,12 @@ namespace Gml.Client.Helpers.Files;
 public class HashValidationDecorator : IFileUpdateHandler
 {
     private readonly IFileUpdateHandler _handler;
+    private readonly CancellationToken _cancellationToken;
 
-    public HashValidationDecorator(IFileUpdateHandler handler)
+    public HashValidationDecorator(IFileUpdateHandler handler, CancellationToken cancellationToken = default)
     {
         _handler = handler;
+        _cancellationToken = cancellationToken;
     }
 
     public async Task<FileValidationResult> ValidateFilesAsync(ProfileReadInfoDto profileInfo, string rootDirectory)
@@ -33,8 +36,9 @@ public class HashValidationDecorator : IFileUpdateHandler
         );
         var files = result.FilesToUpdate.ToList();
 
-        await Task.WhenAll(files.Select(async serverFile =>
+        foreach (var serverFile in files)
         {
+            _cancellationToken.ThrowIfCancellationRequested();
 
             filesToDelete.TryGetValue(SystemIoProcedures.NormalizePath(serverFile.Directory), out var localFile);
 
@@ -67,7 +71,7 @@ public class HashValidationDecorator : IFileUpdateHandler
                     {
                         // Размеры не совпадают - сразу добавляем в список на обновление
                         filesToUpdate.Add(serverFile);
-                        return;
+                        continue;
                     }
                 }
             }
@@ -100,7 +104,7 @@ public class HashValidationDecorator : IFileUpdateHandler
                 filesToUpdate.Add(serverFile);
                 filesToDelete.TryRemove(SystemIoProcedures.NormalizePath(localFile.Directory), out _);
             }
-        }));
+        }
 
         result.FilesToUpdate = filesToUpdate;
         result.FilesToDelete = filesToDelete.Values;

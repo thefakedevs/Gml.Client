@@ -209,9 +209,10 @@ public class GmlClientManager : IGmlClientManager
         LauncherUpdater.FileReplaceAndRestart(osType, tempFile.FullName, originalFileName);
     }
 
-    public Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfo(ProfileCreateInfoDto profileDto)
+    public Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfo(ProfileCreateInfoDto profileDto,
+        CancellationToken cancellationToken = default)
     {
-        return _apiProcedures.GetProfileInfo(profileDto, Path.Combine(_offlineProfilesDirectory, $"{profileDto.ProfileName}"));
+        return _apiProcedures.GetProfileInfo(profileDto, Path.Combine(_offlineProfilesDirectory, $"{profileDto.ProfileName}"), cancellationToken);
     }
 
     public async Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfoOffline(ProfileCreateInfoDto profileDto)
@@ -245,9 +246,11 @@ public class GmlClientManager : IGmlClientManager
         }
     }
 
-    public async Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false)
+    public async Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false,
+        CancellationToken cancellationToken = default)
     {
-        await ValidateClientIntegrity(profileDto);
+        await ValidateClientIntegrity(profileDto, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
 #if NET8_0_OR_GREATER
         if (!isOffline && profileDto.ProfileName == "SVO-Trigger")
@@ -260,23 +263,26 @@ public class GmlClientManager : IGmlClientManager
         return await _apiProcedures.GetProcess(profileDto, InstallationDirectory, osType, isOffline);
     }
 
-    public Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo)
+    public Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken = default)
     {
-        return EnsureManagedClientFilesAreCurrent(profileInfo);
+        return EnsureManagedClientFilesAreCurrent(profileInfo, cancellationToken);
     }
 
     public async Task DownloadNotInstalledFiles(ProfileReadInfoDto profileInfo,
         CancellationToken cancellationToken = default)
     {
-        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory);
+        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken);
 
+        cancellationToken.ThrowIfCancellationRequested();
         await _systemProcedures.RemoveFiles(InstallationDirectory, validateResult.ToDelete);
+        cancellationToken.ThrowIfCancellationRequested();
         await _apiProcedures.DownloadFiles(InstallationDirectory, validateResult.ToUpdate, 60, cancellationToken);
     }
 
-    private async Task EnsureManagedClientFilesAreCurrent(ProfileReadInfoDto profileInfo)
+    private async Task EnsureManagedClientFilesAreCurrent(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken)
     {
-        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory);
+        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var integrityViolations = validateResult.ToUpdate
             .Concat(validateResult.ToDelete)
             .Where(ManagedGameFileSecurity.IsManagedExecutable)

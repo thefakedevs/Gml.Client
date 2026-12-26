@@ -21,8 +21,10 @@ public class GameLoader : IGameLoader
     private IDisposable? _processLifetimeGuard;
     public IObservable<Process> GameLaunched => _gameLaunched.AsObservable();
 
-    public Task StartGameAsync(ResponseMessage<ProfileReadInfoDto?>? profileInfo, bool isOnline)
+    public Task StartGameAsync(ResponseMessage<ProfileReadInfoDto?>? profileInfo, bool isOnline,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (profileInfo?.Data is null)
         {
             throw new ProfileNotLoadedException();
@@ -30,7 +32,7 @@ public class GameLoader : IGameLoader
 
         var osType = GetOsType();
 
-        return InitializeAsync(profileInfo.Data!, osType, isOnline, CancellationToken.None);
+        return InitializeAsync(profileInfo.Data!, osType, isOnline, cancellationToken);
     }
 
     public void ForceStop()
@@ -66,7 +68,8 @@ public class GameLoader : IGameLoader
             await Manager.DownloadNotInstalledFiles(profile, cancellationToken);
         }
 
-        _process = await Manager.GetProcess(profile, osType, !isOnline);
+        cancellationToken.ThrowIfCancellationRequested();
+        _process = await Manager.GetProcess(profile, osType, !isOnline, cancellationToken);
 
         _process.OutputDataReceived += (_, e) =>
         {
@@ -95,11 +98,14 @@ public class GameLoader : IGameLoader
         //     true);
         //
         // return process;
-        await Manager.ValidateClientIntegrity(profile);
+        cancellationToken.ThrowIfCancellationRequested();
+        await Manager.ValidateClientIntegrity(profile, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         _process.Start();
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             _processLifetimeGuard = GameProcessLifetimeGuard.Attach(_process);
         }
         catch
@@ -115,7 +121,7 @@ public class GameLoader : IGameLoader
             _gameLaunched.OnNext(_process);
 
 #if NET8_0
-            await _process.WaitForExitAsync(cancellationToken);
+            await _process.WaitForExitAsync();
 #endif
             _process.WaitForExit();
         }

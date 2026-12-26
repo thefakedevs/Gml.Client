@@ -4,13 +4,14 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Gml.Dto.Files;
 using Gml.Dto.Profile;
 
 namespace Gml.Client.Helpers.Files;
 
-public class BaseFileUpdateHandler : IFileUpdateHandler
+public class BaseFileUpdateHandler(CancellationToken cancellationToken = default) : IFileUpdateHandler
 {
     public virtual async Task<FileValidationResult> ValidateFilesAsync(
         ProfileReadInfoDto profileInfo,
@@ -42,6 +43,7 @@ public class BaseFileUpdateHandler : IFileUpdateHandler
                      .Concat(libraryFiles)
                      .Distinct(NativeLibrarySecurity.PathComparer))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(rootDirectory, filePath);
             var fileInfo = new FileInfo(filePath);
             // Используем Path.DirectorySeparatorChar для нормализации пути

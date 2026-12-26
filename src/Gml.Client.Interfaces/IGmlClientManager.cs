@@ -27,10 +27,12 @@ public interface IGmlClientManager : IDisposable
     Task<ResponseMessage<List<ModsDetailsInfoDto>>> GetOptionalModsInfo(string accessToken);
     Task<ResponseMessage<List<ProfileReadDto>>> GetProfiles(string accessToken);
     Task<ResponseMessage<List<ProfileReadDto>>> GetOfflineProfiles();
-    Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfo(ProfileCreateInfoDto profileDto);
+    Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfo(ProfileCreateInfoDto profileDto,
+        CancellationToken cancellationToken = default);
     Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfoOffline(ProfileCreateInfoDto profileDto);
-    public Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false);
-    Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo);
+    public Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false,
+        CancellationToken cancellationToken = default);
+    Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken = default);
     Task DownloadNotInstalledFiles(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken);
     Task<(ILauncherUser User, string Message, IEnumerable<string> Details)> Auth(string login, string password, string hwid);
     Task<(ILauncherUser User, string Message, IEnumerable<string> Details)> Auth(string accessToken);

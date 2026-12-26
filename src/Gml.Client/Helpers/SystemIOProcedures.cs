@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Threading.Tasks;
 using Gml.Client.Helpers.Files;
 using Gml.Dto.Files;
@@ -177,10 +178,11 @@ public class SystemIoProcedures
 
     public async Task<(ProfileFileReadDto[] ToUpdate, ProfileFileReadDto[] ToDelete)> ValidateFilesAsync(
         ProfileReadInfoDto profileInfo,
-        string rootDirectory)
+        string rootDirectory, CancellationToken cancellationToken = default)
     {
-        IFileUpdateHandler handler = new BaseFileUpdateHandler();
-        handler = new HashValidationDecorator(handler);
+        cancellationToken.ThrowIfCancellationRequested();
+        IFileUpdateHandler handler = new BaseFileUpdateHandler(cancellationToken);
+        handler = new HashValidationDecorator(handler, cancellationToken);
         handler = new WhiteListFileDecorator(handler);
         handler = new WhiteListFolderDecorator(handler);
 
