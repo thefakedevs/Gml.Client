@@ -249,6 +249,14 @@ public class GmlClientManager : IGmlClientManager
     {
         await ValidateClientIntegrity(profileDto);
 
+#if NET8_0_OR_GREATER
+        if (!isOffline && profileDto.ProfileName == "SVO-Trigger")
+        {
+            await Gml.Client.Helpers.ProfileShaderPack.Install(
+                Path.Combine(InstallationDirectory, profileDto.ReleativePath));
+        }
+#endif
+
         return await _apiProcedures.GetProcess(profileDto, InstallationDirectory, osType, isOffline);
     }
 
