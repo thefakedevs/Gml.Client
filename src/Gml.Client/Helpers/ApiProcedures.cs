@@ -169,7 +169,7 @@ public class ApiProcedures
 #if DEBUG
             Debug.WriteLine("Unauthorized access when fetching profile info.");
 #endif
-            throw new UnauthorizedAccessException();
+            throw new GmlUnauthorizedException();
         }
 
         if (!response.IsSuccessStatusCode)

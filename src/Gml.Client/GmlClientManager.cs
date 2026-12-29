@@ -266,7 +266,12 @@ public class GmlClientManager : IGmlClientManager
         var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
-        await _systemProcedures.RemoveFiles(InstallationDirectory, validateResult.ToDelete);
+        var lockedFiles = await _systemProcedures.RemoveFiles(InstallationDirectory, validateResult.ToDelete);
+        if (lockedFiles.Count > 0)
+        {
+            // Launch must not continue while unverified/locked executables remain on disk.
+            throw new LockedGameFileException(lockedFiles);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         await _apiProcedures.DownloadFiles(InstallationDirectory, validateResult.ToUpdate, 60, cancellationToken);
     }

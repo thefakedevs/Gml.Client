@@ -72,22 +72,68 @@ public class SystemIoProcedures
         return File.Exists(path);
     }
 
-    public Task RemoveFiles(string rootDirectory, IEnumerable<ProfileFileReadDto> files)
+    /// <summary>
+    /// Deletes the given files and returns the full paths of files that could not be removed
+    /// (for example, files locked by a running game process). Such files are skipped instead of
+    /// aborting the launch.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> RemoveFiles(string rootDirectory, IEnumerable<ProfileFileReadDto> files)
     {
+        var failedFiles = new List<string>();
+
         foreach (var file in files)
         {
-            try
+            var path = Path.Combine(rootDirectory, NormalizePath(file.Directory));
+
+            if (!File.Exists(path))
             {
-                File.Delete(Path.Combine(rootDirectory, NormalizePath(file.Directory)));
+                continue;
             }
-            catch (Exception e)
+
+            Exception? lastError = null;
+
+            for (var attempt = 0; attempt < 3; attempt++)
             {
-                Console.WriteLine(e);
-                throw;
+                try
+                {
+                    var attributes = File.GetAttributes(path);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                    {
+                        File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+                    }
+
+                    File.Delete(path);
+                    lastError = null;
+                    break;
+                }
+                catch (FileNotFoundException)
+                {
+                    lastError = null;
+                    break;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    lastError = null;
+                    break;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    lastError = e;
+                    if (attempt < 2)
+                    {
+                        await Task.Delay(150);
+                    }
+                }
+            }
+
+            if (lastError is not null)
+            {
+                Console.WriteLine($"[Gml.Client] Не удалось удалить файл {path}: {lastError.Message}");
+                failedFiles.Add(Path.GetFullPath(path));
             }
         }
 
-        return Task.CompletedTask;
+        return failedFiles;
     }
 
     [Obsolete(

@@ -339,6 +339,34 @@ public class FileValidationSecurityTests
             "shared data/runtime/windows-x64/java-runtime-gamma/bin/api-ms-win-core-console-l1-1-0.dll"));
     }
 
+    [Test]
+    public async Task RemoveFiles_ReportsLockedFileWithoutDeletingIt()
+    {
+        var localPath = Path.Combine(_rootDirectory, "game data", "test", "natives", "glfw.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        await File.WriteAllTextAsync(localPath, "native payload");
+
+        var procedures = new SystemIoProcedures(_rootDirectory, OsType.Windows);
+        var file = new ProfileFileReadDto
+        {
+            Name = "glfw.dll",
+            Directory = "game data/test/natives/glfw.dll"
+        };
+
+        await using (var stream = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var failed = await procedures.RemoveFiles(_rootDirectory, [file]);
+
+            Assert.That(failed, Is.EquivalentTo(new[] { Path.GetFullPath(localPath) }));
+            Assert.That(File.Exists(localPath), Is.True);
+        }
+
+        var secondAttempt = await procedures.RemoveFiles(_rootDirectory, [file]);
+
+        Assert.That(secondAttempt, Is.Empty);
+        Assert.That(File.Exists(localPath), Is.False);
+    }
+
     private static ProfileReadInfoDto CreateProfile(params ProfileFileReadDto[] files)
     {
         return new ProfileReadInfoDto
