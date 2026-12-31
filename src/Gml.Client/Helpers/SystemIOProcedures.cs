@@ -72,18 +72,24 @@ public class SystemIoProcedures
         return File.Exists(path);
     }
 
-    /// <summary>
-    /// Deletes the given files and returns the full paths of files that could not be removed
-    /// (for example, files locked by a running game process). Such files are skipped instead of
-    /// aborting the launch.
-    /// </summary>
-    public async Task<IReadOnlyList<string>> RemoveFiles(string rootDirectory, IEnumerable<ProfileFileReadDto> files)
+    public Task<IReadOnlyList<string>> RemoveFiles(string rootDirectory, IEnumerable<ProfileFileReadDto> files,
+        CancellationToken cancellationToken = default) =>
+        ProcessFiles(rootDirectory, files, null, cancellationToken);
+
+    internal Task<IReadOnlyList<string>> QuarantineFiles(string rootDirectory, IEnumerable<ProfileFileReadDto> files,
+        CancellationToken cancellationToken) =>
+        ProcessFiles(rootDirectory, files, Path.Combine(rootDirectory, "quarantine", Guid.NewGuid().ToString("N")),
+            cancellationToken);
+
+    private static async Task<IReadOnlyList<string>> ProcessFiles(string rootDirectory,
+        IEnumerable<ProfileFileReadDto> files, string? quarantine, CancellationToken cancellationToken)
     {
         var failedFiles = new List<string>();
 
         foreach (var file in files)
         {
-            var path = Path.Combine(rootDirectory, NormalizePath(file.Directory));
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = ResolveInstallationPath(rootDirectory, file.Directory);
 
             if (!File.Exists(path))
             {
@@ -96,13 +102,20 @@ public class SystemIoProcedures
             {
                 try
                 {
-                    var attributes = File.GetAttributes(path);
-                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                    if (quarantine != null)
                     {
-                        File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+                        var destination = ResolveInstallationPath(quarantine, file.Directory) + ".quarantined";
+                        CheckWritePath(rootDirectory, destination);
+                        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                        File.Move(path, destination);
                     }
-
-                    File.Delete(path);
+                    else
+                    {
+                        var attributes = File.GetAttributes(path);
+                        if ((attributes & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+                        File.Delete(path);
+                    }
                     lastError = null;
                     break;
                 }
@@ -121,15 +134,15 @@ public class SystemIoProcedures
                     lastError = e;
                     if (attempt < 2)
                     {
-                        await Task.Delay(150);
+                        await Task.Delay(150, cancellationToken);
                     }
                 }
             }
 
             if (lastError is not null)
             {
-                Console.WriteLine($"[Gml.Client] Не удалось удалить файл {path}: {lastError.Message}");
                 failedFiles.Add(Path.GetFullPath(path));
+                if (quarantine != null) break;
             }
         }
 
@@ -224,10 +237,10 @@ public class SystemIoProcedures
 
     public async Task<(ProfileFileReadDto[] ToUpdate, ProfileFileReadDto[] ToDelete)> ValidateFilesAsync(
         ProfileReadInfoDto profileInfo,
-        string rootDirectory, CancellationToken cancellationToken = default)
+        string rootDirectory, CancellationToken cancellationToken = default, bool managedOnly = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        IFileUpdateHandler handler = new BaseFileUpdateHandler(cancellationToken);
+        IFileUpdateHandler handler = new BaseFileUpdateHandler(cancellationToken, managedOnly);
         handler = new HashValidationDecorator(handler, cancellationToken);
         handler = new WhiteListFileDecorator(handler);
         handler = new WhiteListFolderDecorator(handler);
@@ -235,6 +248,49 @@ public class SystemIoProcedures
         var result = await handler.ValidateFilesAsync(profileInfo, rootDirectory);
 
         return (result.FilesToUpdate.ToArray(), result.FilesToDelete.ToArray());
+    }
+
+    internal static string ResolveInstallationPath(string root, string relative)
+    {
+        var key = relative.Replace('\\', '/');
+        // GML uses a single leading separator for installation-relative manifest entries.
+        if (key.StartsWith("//", StringComparison.Ordinal) || key.Contains(':') ||
+            key.Split('/').Any(part => part is "." or ".." || part.EndsWith(" ") || part.EndsWith(".")) ||
+            (key.StartsWith("/", StringComparison.Ordinal) &&
+             !key.StartsWith("/game data/", NativeLibrarySecurity.PathComparison) &&
+             !key.StartsWith("/shared data/", NativeLibrarySecurity.PathComparison)))
+            throw new InvalidDataException("Invalid installation-relative path.");
+
+        var path = Path.GetFullPath(Path.Combine(root, NormalizePath(relative)));
+        if (string.IsNullOrWhiteSpace(relative) || !NativeLibrarySecurity.IsPathInsideRoot(root, path))
+            throw new InvalidDataException("Path outside installation directory.");
+        CheckWritePath(root, path);
+        return path;
+    }
+
+    internal static void CheckWritePath(string root, string path)
+    {
+        if (!NativeLibrarySecurity.IsPathInsideRoot(root, path))
+            throw new InvalidDataException("Path outside installation directory.");
+        var boundary = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+        var current = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        while (true)
+        {
+            RejectLink(current);
+            if (NativeLibrarySecurity.PathComparer.Equals(current, boundary)) return;
+            current = Path.GetDirectoryName(current) ?? throw new InvalidDataException("Missing root.");
+        }
+    }
+
+    internal static void RejectLink(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Linked installation paths are not supported.");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
     }
 
     public static string NormalizePath(string path)

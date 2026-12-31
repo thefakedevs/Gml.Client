@@ -44,10 +44,8 @@ public class ApiProcedures
     private readonly ISubject<int> _progressChanged = new Subject<int>();
     private readonly ISubject<long> _downloadedBytesDelta = new Subject<long>();
     private (DiscordRpcClient? Client, DiscordRpcReadDto? ClientInfo)? _discordRpcClient;
-    private int _finishedFilesCount;
-    private int _progress;
-
-    private int _progressFilesCount;
+    private readonly object _progressLock = new();
+    public TimeSpan ReadTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     public ApiProcedures(HttpClient httpClient, OsType osType)
     {
@@ -63,13 +61,15 @@ public class ApiProcedures
             $".NET: {Environment.Version.ToString(3)};)");
     }
 
+    internal void SetStartupHost(Uri uri) => _httpClient.BaseAddress = uri;
+
     public IObservable<int> ProgressChanged => _progressChanged;
     public IObservable<int> MaxFileCount => _maxFileCount;
     public IObservable<int> LoadedFilesCount => _loadedFilesCount;
     public IObservable<long> DownloadedBytesDelta => _downloadedBytesDelta;
     internal event EventHandler<string>? FileAdded;
 
-    public async void SaveJsonResponse(string? content, string savePath, string filename = "response")
+    public async Task SaveJsonResponse(string? content, string savePath, string filename = "response")
     {
         try
         {
@@ -119,12 +119,9 @@ public class ApiProcedures
                     return new ResponseMessage<List<ProfileReadDto>>();
 
                 var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-#if DEBUG
-                Debug.WriteLine($"Response content: {content}");
-#endif
                 if (savePath != null)
                 {
-                    SaveJsonResponse(content, savePath, "profiles");
+                    await SaveJsonResponse(content, savePath, "profiles");
                 }
 
                 return JsonConvert.DeserializeObject<ResponseMessage<List<ProfileReadDto>>>(content)
@@ -153,7 +150,7 @@ public class ApiProcedures
 
         var data = new StringContent(model, Encoding.UTF8, "application/json");
 
-        var clientMessage = new HttpRequestMessage
+        using var clientMessage = new HttpRequestMessage
         {
             Content = data,
             RequestUri = new Uri(string.Concat(_httpClient.BaseAddress, "api/v1/profiles/info")),
@@ -162,7 +159,7 @@ public class ApiProcedures
 
         clientMessage.Headers.Add("Authorization", profileCreateInfoDto.UserAccessToken);
 
-        var response = await _httpClient.SendAsync(clientMessage, cancellationToken).ConfigureAwait(false);
+        using var response = await _httpClient.SendAsync(clientMessage, cancellationToken).ConfigureAwait(false);
 
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
@@ -184,7 +181,7 @@ public class ApiProcedures
 
         if (savePath != null)
         {
-            SaveJsonResponse(content, savePath, "profileInfo");
+            await SaveJsonResponse(content, savePath, "profileInfo");
         }
 
         Debug.Write("Profile loaded");
@@ -224,7 +221,7 @@ public class ApiProcedures
         Debug.WriteLine("Calling GetStartProcess()");
 #endif
         // var profilePath = installationDirectory + @"\clients\" + profileDto.ProfileName;
-        var profilePath = Path.Combine(installationDirectory, profileDto.ReleativePath);
+        var profilePath = SystemIoProcedures.ResolveInstallationPath(installationDirectory, profileDto.ReleativePath);
 
         Dictionary<string, string> parameters;
 
@@ -245,10 +242,11 @@ public class ApiProcedures
             };
         }
 
+        var template = profileDto.Arguments;
         foreach (var parameter in parameters)
-            profileDto.Arguments = profileDto.Arguments.Replace(parameter.Key, parameter.Value, StringComparison.CurrentCultureIgnoreCase);
+            template = template.Replace(parameter.Key, parameter.Value, StringComparison.CurrentCultureIgnoreCase);
 
-        var arguments = JavaLaunchSecurity.HardenArguments(profileDto.Arguments, installationDirectory, profilePath);
+        var arguments = JavaLaunchSecurity.HardenArguments(template, installationDirectory, profilePath);
 
         var process = new Process();
 
@@ -273,8 +271,16 @@ public class ApiProcedures
             throw new FileNotFoundException("Java file not found", process.StartInfo.FileName);
         }
 
-        ChangeProcessRules(process.StartInfo.FileName, osType);
-        InitializeFileWatchers(process, profileDto, GetAllowFiles(profileDto), profilePath, installationDirectory);
+        try
+        {
+            InitializeFileWatchers(process, profileDto, GetAllowFiles(profileDto), profilePath, installationDirectory);
+            ChangeProcessRules(process.StartInfo.FileName, osType);
+        }
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
 #if DEBUG
         Debug.WriteLine("Process start configuration initialized successfully.");
 #endif
@@ -309,6 +315,13 @@ public class ApiProcedures
         }
     }
 
+    internal void DisposeWatchers()
+    {
+        foreach (var watcher in _fileWatchers.Values.SelectMany(list => list))
+            watcher.Dispose();
+        _fileWatchers.Clear();
+    }
+
     private void InitializeFileWatchers(Process process,
         ProfileReadInfoDto profile,
         List<ProfileFileReadDto> allowFiles,
@@ -326,10 +339,26 @@ public class ApiProcedures
         }
 
         var newWatchers = new List<ProfileFileWatcher>();
+        _fileWatchers[profile.ProfileName] = newWatchers;
+        process.Disposed += (_, _) =>
+        {
+            if (_fileWatchers.TryGetValue(profile.ProfileName, out var current) && current == newWatchers)
+            {
+                _fileWatchers.Remove(profile.ProfileName);
+                foreach (var watcher in current) watcher.Dispose();
+            }
+        };
+        var sharedDirectories = GetSharedLibraryDirectories(profile.Files, installationDirectory).ToList();
+        var nativeDirectories = GetNativeFileDirectories(profile.Files, installationDirectory).Where(Directory.Exists).ToList();
+        var mods = Path.Combine(profilePath, "mods");
+        var libraries = Path.Combine(profilePath, "libraries");
+        var custom = SystemIoProcedures.ResolveInstallationPath(installationDirectory, "shared data/libraries/custom");
+        SystemIoProcedures.CheckWritePath(installationDirectory, mods);
+        SystemIoProcedures.CheckWritePath(installationDirectory, libraries);
 
         AddWatcherIfDirectoryExists(
             newWatchers,
-            Path.Combine(profilePath, "mods"),
+            mods,
             allowFiles,
             process,
             includeSubdirectories: true,
@@ -337,7 +366,7 @@ public class ApiProcedures
 
         AddWatcherIfDirectoryExists(
             newWatchers,
-            Path.Combine(profilePath, "libraries"),
+            libraries,
             allowFiles,
             process,
             includeSubdirectories: true,
@@ -345,13 +374,13 @@ public class ApiProcedures
 
         AddWatcherIfDirectoryExists(
             newWatchers,
-            Path.Combine(installationDirectory, "shared data", "libraries", "custom"),
+            custom,
             allowFiles,
             process,
             includeSubdirectories: true,
             createIfMissing: false);
 
-        foreach (var sharedLibraryDirectory in GetSharedLibraryDirectories(profile.Files, installationDirectory))
+        foreach (var sharedLibraryDirectory in sharedDirectories)
         {
             AddWatcherIfDirectoryExists(
                 newWatchers,
@@ -362,17 +391,13 @@ public class ApiProcedures
                 createIfMissing: false);
         }
 
-        var nativeDirectories = GetNativeFileDirectories(profile.Files, installationDirectory)
-            .Where(Directory.Exists)
-            .Distinct(NativeLibrarySecurity.PathComparer);
-
         foreach (var nativeDirectory in nativeDirectories)
         {
             var nativeFiles = profile.Files
                 .Where(file => NativeLibrarySecurity.IsNativeLibrary(file.Directory))
                 .Where(file => NativeLibrarySecurity.IsPathInsideDirectory(
                     nativeDirectory,
-                    Path.Combine(installationDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+                    SystemIoProcedures.ResolveInstallationPath(installationDirectory, file.Directory)))
                 .ToList();
 
             AddWatcherIfDirectoryExists(
@@ -384,7 +409,6 @@ public class ApiProcedures
                 createIfMissing: false);
         }
 
-        _fileWatchers[profile.ProfileName] = newWatchers;
     }
 
     private void AddWatcherIfDirectoryExists(
@@ -420,7 +444,7 @@ public class ApiProcedures
         return files
             .Where(file => NativeLibrarySecurity.IsNativeLibrary(file.Directory))
             .Select(file => Path.GetDirectoryName(
-                Path.Combine(installationDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+                SystemIoProcedures.ResolveInstallationPath(installationDirectory, file.Directory)))
             .Where(directory => !string.IsNullOrWhiteSpace(directory))
             .Select(directory => Path.GetFullPath(directory!))
             .Distinct(NativeLibrarySecurity.PathComparer);
@@ -431,7 +455,7 @@ public class ApiProcedures
         return files
             .Where(ManagedGameFileSecurity.IsSharedLibraryFile)
             .Select(file => Path.GetDirectoryName(
-                Path.Combine(installationDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+                SystemIoProcedures.ResolveInstallationPath(installationDirectory, file.Directory)))
             .Where(directory => !string.IsNullOrWhiteSpace(directory))
             .Select(directory => Path.GetFullPath(directory!))
             .Distinct(NativeLibrarySecurity.PathComparer);
@@ -444,7 +468,7 @@ public class ApiProcedures
 #endif
         try
         {
-            using var client = new HttpClient();
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
 
             var request = await client
                 .GetAsync($"{hostUrl}/api/v1/integrations/sentry/dsn")
@@ -484,7 +508,8 @@ public class ApiProcedures
         var authUser = new AuthLauncherUser();
 
         var data = new StringContent(model, Encoding.UTF8, "application/json");
-        var response = await _httpClient.PostAsync("/api/v1/integrations/auth/checkToken", data).ConfigureAwait(false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var response = await _httpClient.PostAsync("/api/v1/integrations/auth/checkToken", data, timeout.Token).ConfigureAwait(false);
         _httpClient.DefaultRequestHeaders.Remove("X-HWID");
         authUser.IsAuth = response.IsSuccessStatusCode;
 
@@ -521,9 +546,6 @@ public class ApiProcedures
     public async Task<(ILauncherUser User, string Message, IEnumerable<string> Details)> AuthWith2Fa(string login, string password,
         string hwid, string twoFactorCode)
     {
-#if DEBUG
-        Debug.WriteLine($"Sending 2FA verification request for user: {login} with code: {twoFactorCode}");
-#endif
         var model = JsonConvert.SerializeObject(new BaseUserPassword
         {
             Login = login,
@@ -539,14 +561,12 @@ public class ApiProcedures
 
         var data = new StringContent(model, Encoding.UTF8, "application/json");
         _httpClient.DefaultRequestHeaders.Add("X-HWID", hwid);
-        var response = await _httpClient.PostAsync("/api/v1/integrations/auth/signin", data).ConfigureAwait(false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var response = await _httpClient.PostAsync("/api/v1/integrations/auth/signin", data, timeout.Token).ConfigureAwait(false);
         _httpClient.DefaultRequestHeaders.Remove("X-HWID");
         authUser.IsAuth = response.IsSuccessStatusCode;
 
         var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-#if DEBUG
-        Debug.WriteLine($"2FA Auth Response: {content}");
-#endif
 
         var dto = JsonConvert.DeserializeObject<ResponseMessage<PlayerReadDto>>(content);
 
@@ -571,196 +591,182 @@ public class ApiProcedures
     }
 
     public async Task DownloadFiles(string installationDirectory, ProfileFileReadDto[] files, int loadFilesPartCount,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Action? verifying = null)
     {
-#if DEBUG
-        Debug.WriteLine("Calling DownloadFiles()");
-#endif
-        _progress = 0;
-        _finishedFilesCount = 0;
-        _progressFilesCount = files.Length;
-
-        var throttler = new SemaphoreSlim(loadFilesPartCount);
-
-        _maxFileCount.OnNext(_progressFilesCount);
-
-        var tasks = files.Select(file =>
-            DownloadFileWithRetry(installationDirectory, file, throttler, cancellationToken));
-
-        // Исполнение всех задач.
-        await Task.WhenAll(tasks);
-#if DEBUG
-        //Debug.WriteLine("All files downloaded.");
-#endif
-    }
-
-    private async Task DownloadFileWithRetry(string installationDirectory, ProfileFileReadDto file,
-        SemaphoreSlim throttler, CancellationToken cancellationToken = default)
-    {
-        // Try to download file up to 5 times
-        for (var attempt = 1; attempt <= 5; attempt++)
-            try
-            {
-                await DownloadFile(installationDirectory, file, throttler, cancellationToken);
-#if DEBUG
-                Debug.WriteLine($"File downloaded successfully on attempt {attempt}: {file}");
-#endif
-                return;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (IOException ex)
-            {
-#if DEBUG
-                Debug.WriteLine($"IOException on attempt {attempt}: {ex.Message}");
-#endif
-                throw;
-            }
-            catch (Exception ex)
-            {
-#if DEBUG
-                Debug.WriteLine($"Exception on attempt {attempt}: {ex.Message}");
-#endif
-                if (attempt == 3)
-                    throw;
-            }
-    }
-
-    internal async Task<(Stream Stream, long Bytes)> GetNewLauncher(string guid)
-    {
-#if DEBUG
-        Debug.WriteLine($"Calling GetNewLauncher for guid: {guid}");
-#endif
-        var url = $"{_httpClient.BaseAddress.AbsoluteUri}api/v1/file/{guid}";
-
-        var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
-
-        if (!response.IsSuccessStatusCode)
+        cancellationToken.ThrowIfCancellationRequested();
+        using var throttler = new SemaphoreSlim(loadFilesPartCount, loadFilesPartCount);
+        var finished = 0;
+        lock (_progressLock)
         {
-#if DEBUG
-            Debug.WriteLine("Failed to download launcher file");
-#endif
-            throw new Exception("Failed to download file");
+            _maxFileCount.OnNext(files.Length);
+            _loadedFilesCount.OnNext(0);
+            _progressChanged.OnNext(files.Length == 0 ? 100 : 0);
         }
 
-        var bytes = response.Content.Headers.ContentLength.GetValueOrDefault(); // Здесь мы получаем размер потока
-        var stream = await response.Content.ReadAsStreamAsync(); // Здесь мы получаем поток
-
-#if DEBUG
-        Debug.WriteLine("Launcher file downloaded successfully");
-#endif
-
-        return (stream, bytes);
-    }
-
-    private async Task DownloadFile(string installationDirectory, ProfileFileReadDto file, SemaphoreSlim throttler,
-        CancellationToken cancellationToken)
-    {
-        await throttler.WaitAsync(cancellationToken);
-
-        try
+        async Task DownloadOne(ProfileFileReadDto file)
         {
-            var localPath = Path.Combine(installationDirectory,
-                SystemIoProcedures.NormalizePath(file.Directory));
-
-            // Для опциональных модов: пропускаем если уже существуют (и не пустые), иначе скачиваем как .disabled
-            if (IsOptionalMod(localPath))
+            await throttler.WaitAsync(cancellationToken);
+            try
             {
-                var disabledPath = $"{localPath}.disabled";
-
-                // Проверяем существование и размер файлов (пустые файлы считаем несуществующими)
-                var enabledExists = File.Exists(localPath) && new FileInfo(localPath).Length > 0;
-                var disabledExists = File.Exists(disabledPath) && new FileInfo(disabledPath).Length > 0;
-                var enabledIsValid = enabledExists && FileHasExpectedHash(localPath, file);
-                var disabledIsValid = disabledExists && FileHasExpectedHash(disabledPath, file);
-
-                if (enabledIsValid || disabledIsValid)
+                for (var attempt = 1; ; attempt++)
                 {
-#if DEBUG
-                    Debug.WriteLine($"Skipping optional mod download (already exists): {file.Directory}");
-#endif
-                    _finishedFilesCount++;
-                    _progress = Convert.ToInt16(_finishedFilesCount * 100 / _progressFilesCount);
-                    _progressChanged.OnNext(_progress);
-                    _loadedFilesCount.OnNext(_finishedFilesCount);
-                    return;
-                }
-
-                // Скачиваем опциональный мод как отключённый (.disabled)
-                if (enabledExists)
-                {
-                    File.Delete(localPath);
-                }
-
-                if (disabledExists)
-                {
-                    File.Delete(disabledPath);
-                }
-
-                localPath = disabledPath;
-#if DEBUG
-                Debug.WriteLine($"Optional mod not found locally, will download as disabled: {file.Directory}");
-#endif
-            }
-
-            await EnsureDirectoryExists(localPath);
-
-            var url = $"{_httpClient.BaseAddress.AbsoluteUri}api/v1/file/{file.Hash}";
-
-            await using (var fs = new FileStream(localPath, FileMode.Create))
-            {
-                using (var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
-                {
-                    response.EnsureSuccessStatusCode();
-                    using var stream = await response.Content.ReadAsStreamAsync();
-                    var buffer = new byte[81920];
-                    int read;
-                    while ((read = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
                     {
-                        await fs.WriteAsync(buffer, 0, read, cancellationToken);
-                        _downloadedBytesDelta.OnNext(read);
+                        await DownloadFile(installationDirectory, file, cancellationToken);
+                        break;
+                    }
+                    catch (Exception ex) when (attempt < 3 && !cancellationToken.IsCancellationRequested &&
+                        ex is HttpRequestException or OperationCanceledException or TimeoutException)
+                    {
+                        await Task.Delay(250 * attempt, cancellationToken);
                     }
                 }
 
-                #if DEBUG
-                if (fs.Length != file.Size)
+                lock (_progressLock)
                 {
-                    SentrySdk.CaptureException(new Exception($"Файл не был полностью загружен: {file.Directory}"));
+                    _loadedFilesCount.OnNext(++finished);
+                    _progressChanged.OnNext((int)(finished * 100L / files.Length));
                 }
-                #endif
+            }
+            finally
+            {
+                throttler.Release();
+            }
+        }
+
+        await Task.WhenAll(files.Select(DownloadOne));
+        cancellationToken.ThrowIfCancellationRequested();
+        verifying?.Invoke();
+    }
+
+    internal async Task DownloadLauncher(LauncherRelease release, string target, IObserver<int> progress,
+        CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        if (!release.HasDigest || _httpClient.BaseAddress?.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidDataException("Launcher downloads require HTTPS and SHA-256 metadata.");
+        var url = $"{_httpClient.BaseAddress.AbsoluteUri}api/v1/file/{Uri.EscapeDataString(release.Guid)}";
+        using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        var size = response.Content.Headers.ContentLength.GetValueOrDefault();
+        if (size <= 0) throw new InvalidDataException("Missing launcher download size.");
+
+        using var stream = await response.Content.ReadAsStreamAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        var part = target + ".part";
+        try
+        {
+            await using (var output = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                             81920, FileOptions.Asynchronous))
+            {
+                var buffer = new byte[81920];
+                var previous = 0;
+                int read;
+                while ((read = await stream.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) > 0)
+                {
+                    if (output.Position + read > size) throw new InvalidDataException("Invalid launcher size.");
+                    await output.WriteAsync(buffer, 0, read, timeout.Token);
+                    var percent = (int)(output.Position * 100L / size);
+                    if (percent > previous && percent < 100) progress.OnNext(percent);
+                    previous = percent;
+                }
+
+                if (output.Length != size) throw new InvalidDataException("Incomplete launcher download.");
             }
 
-            _finishedFilesCount++;
-            _progress = Convert.ToInt16(_finishedFilesCount * 100 / _progressFilesCount);
-            _progressChanged.OnNext(_progress);
-            _loadedFilesCount.OnNext(_finishedFilesCount);
-#if DEBUG
-            //Debug.WriteLine($"{_finishedFilesCount}/{_progressFilesCount} files downloaded [{file.Directory}].");
-#endif
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (IOException ex)
-        {
-#if DEBUG
-            Debug.WriteLine($"IOException during download {file.Directory}: {ex.Message}");
-#endif
-            throw;
-        }
-        catch (Exception ex)
-        {
-#if DEBUG
-            Debug.WriteLine($"Exception during download {file.Directory}: {ex.Message}");
-#endif
-            Console.WriteLine(ex);
+            using var sha256 = System.Security.Cryptography.SHA256.Create();
+            var digest = SystemHelper.CalculateFileHash(part, sha256, new byte[81920], timeout.Token);
+            if (!digest.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Launcher update failed SHA-256 verification.");
+            timeout.Token.ThrowIfCancellationRequested();
+            File.Move(part, target);
         }
         finally
         {
-            throttler.Release();
+            File.Delete(part);
+        }
+    }
+
+    private async Task DownloadFile(string root, ProfileFileReadDto file, CancellationToken token)
+    {
+        var path = SystemIoProcedures.ResolveInstallationPath(root, file.Directory);
+        SystemIoProcedures.CheckWritePath(root, path);
+
+        if (IsOptionalMod(path))
+        {
+            SystemIoProcedures.CheckWritePath(root, path + ".disabled");
+            using var algorithm = System.Security.Cryptography.SHA1.Create();
+            var buffer = new byte[81920];
+            var selection = OptionalMod.Select(path, candidate =>
+                File.Exists(candidate) && new FileInfo(candidate).Length == file.Size &&
+                SystemHelper.CalculateFileHash(candidate, algorithm, buffer, token)
+                    .Equals(file.Hash, StringComparison.OrdinalIgnoreCase));
+            if (selection.Valid) return;
+            path = selection.Path;
+        }
+
+        using var response = await _httpClient.GetAsync($"{_httpClient.BaseAddress!.AbsoluteUri}api/v1/file/{file.Hash}",
+            HttpCompletionOption.ResponseHeadersRead, token);
+        response.EnsureSuccessStatusCode();
+        using var stream = await response.Content.ReadAsStreamAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var part = $"{path}.{Guid.NewGuid():N}.part";
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+            System.Security.Cryptography.HashAlgorithmName.SHA1);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            await using (var output = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                             81920, FileOptions.Asynchronous))
+            {
+                var buffer = new byte[81920];
+                while (true)
+                {
+                    timeout.CancelAfter(ReadTimeout);
+                    int read;
+                    try
+                    {
+                        read = await stream.ReadAsync(buffer, 0, buffer.Length, timeout.Token);
+                    }
+                    catch (IOException ex) when (!token.IsCancellationRequested)
+                    {
+                        throw new HttpRequestException("Download stream interrupted.", ex);
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        throw new TimeoutException("Download stalled.");
+                    }
+                    finally
+                    {
+                        timeout.CancelAfter(Timeout.Infinite);
+                    }
+
+                    if (read == 0) break;
+                    if (output.Position + read > file.Size)
+                        throw new InvalidDataException("Download exceeds manifest size.");
+                    hash.AppendData(buffer, 0, read);
+                    await output.WriteAsync(buffer, 0, read, token);
+                    lock (_progressLock)
+                        _downloadedBytesDelta.OnNext(read);
+                }
+
+                var actual = BitConverter.ToString(hash.GetHashAndReset()).Replace("-", "");
+                if (output.Length != file.Size || !actual.Equals(file.Hash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Download verification failed for {Path.GetFileName(path)}.");
+            }
+
+            token.ThrowIfCancellationRequested();
+            SystemIoProcedures.CheckWritePath(root, path);
+            if (File.Exists(path))
+                File.Replace(part, path, null);
+            else
+                File.Move(part, path);
+        }
+        finally
+        {
+            File.Delete(part);
         }
     }
 
@@ -776,31 +782,7 @@ public class ApiProcedures
 
     public static bool IsOptionalMod(string localPath)
     {
-        return localPath.IndexOf("-optional-mod.jar", StringComparison.OrdinalIgnoreCase) >= 0;
-    }
-
-    private static bool FileHasExpectedHash(string localPath, ProfileFileReadDto file)
-    {
-        var fileInfo = new FileInfo(localPath);
-
-        if (fileInfo.Length != file.Size)
-        {
-            return false;
-        }
-
-        using var algorithm = System.Security.Cryptography.SHA1.Create();
-        return SystemHelper.CalculateFileHash(localPath, algorithm) == file.Hash;
-    }
-
-    private Task EnsureDirectoryExists(string localPath)
-    {
-        var directory = Path.GetDirectoryName(localPath);
-        if (directory == null) return Task.CompletedTask;
-
-        var directoryInfo = new DirectoryInfo(directory);
-        if (!directoryInfo.Exists) directoryInfo.Create();
-
-        return Task.CompletedTask;
+        return localPath.EndsWith("-optional-mod.jar", StringComparison.OrdinalIgnoreCase);
     }
 
     public Task LoadDiscordRpc()
@@ -873,7 +855,8 @@ public class ApiProcedures
 #if DEBUG
         Debug.WriteLine("Calling GetDiscordClient");
 #endif
-        var response = await _httpClient.GetAsync("/api/v1/integrations/discord").ConfigureAwait(false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var response = await _httpClient.GetAsync("/api/v1/integrations/discord", timeout.Token).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -936,7 +919,8 @@ public class ApiProcedures
             });
 
             var data = new StringContent(model, Encoding.UTF8, "application/json");
-            var response = await _httpClient.PostAsync("/api/v1/integrations/auth/checkToken", data).ConfigureAwait(false);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var response = await _httpClient.PostAsync("/api/v1/integrations/auth/checkToken", data, timeout.Token).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -987,7 +971,8 @@ public class ApiProcedures
 #if DEBUG
         Debug.WriteLine("Calling GetActualVersion");
 #endif
-        var response = await _httpClient.GetAsync("/api/v1/launcher").ConfigureAwait(false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var response = await _httpClient.GetAsync("/api/v1/launcher", timeout.Token).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -999,7 +984,7 @@ public class ApiProcedures
 
         var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 
-        var result = JsonConvert.DeserializeObject<ResponseMessage<Dictionary<string, LauncherVersion?>?>>(content);
+        var result = JsonConvert.DeserializeObject<ResponseMessage<Dictionary<string, LauncherRelease?>?>>(content);
 
         if (result?.Data is null || result?.Data.Count == 0)
         {
@@ -1071,7 +1056,7 @@ public class ApiProcedures
         var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 #if DEBUG
         Debug.WriteLine(response.IsSuccessStatusCode
-            ? $"Mods loaded successfully: {content}"
+            ? $"Mods loaded successfully"
             : "Failed to load profiles.");
 #endif
         return JsonConvert.DeserializeObject<ResponseMessage<List<ModsDetailsInfoDto>>>(content)
@@ -1100,7 +1085,7 @@ public class ApiProcedures
         var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 #if DEBUG
         Debug.WriteLine(response.IsSuccessStatusCode
-            ? $"Mods loaded successfully: {content}"
+            ? $"Mods loaded successfully"
             : "Failed to load profiles.");
 #endif
         return JsonConvert.DeserializeObject<ResponseMessage<List<ModReadDto>>>(content)
@@ -1129,7 +1114,7 @@ public class ApiProcedures
         var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 #if DEBUG
         Debug.WriteLine(response.IsSuccessStatusCode
-            ? $"Mods loaded successfully: {content}"
+            ? $"Mods loaded successfully"
             : "Failed to load profiles.");
 #endif
         return JsonConvert.DeserializeObject<ResponseMessage<List<NewsReadDto>>>(content)
@@ -1142,21 +1127,18 @@ public class ApiProcedures
         Debug.WriteLine("Calling CheckBackend()");
 #endif
         using var client = new HttpClient();
-        var response = await client.GetAsync($"{hostUrl}").ConfigureAwait(false);
-
-        if (!response.IsSuccessStatusCode)
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        try
         {
-            response = await client.GetAsync($"{hostUrl}/health").ConfigureAwait(false);
+            using var response = await client.GetAsync(hostUrl, timeout.Token).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode) return true;
+            using var health = await client.GetAsync($"{hostUrl.TrimEnd('/')}/health", timeout.Token).ConfigureAwait(false);
+            return health.IsSuccessStatusCode;
         }
-
-        Debug.WriteLine(response.IsSuccessStatusCode ? "Success check" : "Failed check");
-
-#if DEBUG
-        Debug.WriteLine(response.IsSuccessStatusCode
-            ? $"Backend pinged successfully {response.StatusCode}"
-            : "Failed ping");
-#endif
-        return response.IsSuccessStatusCode;
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     public async Task<string?> ReadJsonResponse(string directory, string fileName = "response")
@@ -1170,9 +1152,6 @@ public class ApiProcedures
             return null;
         }
         string content = await File.ReadAllTextAsync(path).ConfigureAwait(false);
-#if DEBUG
-        Debug.WriteLine($"Read content from {fileName}.json: {content}");
-#endif
         return content;
     }
 }

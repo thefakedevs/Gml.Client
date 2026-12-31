@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Reactive.Subjects;
 using System.Threading.Tasks;
+using System.Threading;
 using Gml.Client.Interfaces;
 using Gml.Client.Models;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -33,15 +34,11 @@ public class SignalRConnect : IDisposable, IAsyncDisposable
         _ = DisposeAsync();
     }
 
-    private string BuildHubUrl()
-    {
-        return $"{_address}?access_token={_launcherUser.AccessToken}";
-    }
-
     public async Task BuildAndConnect()
     {
         _hubConnection = new HubConnectionBuilder()
-            .WithUrl(BuildHubUrl())
+            .WithUrl(_address, options =>
+                options.AccessTokenProvider = () => Task.FromResult<string?>(_launcherUser.AccessToken))
             .WithAutomaticReconnect()
             .Build();
         await Connect();
@@ -52,12 +49,13 @@ public class SignalRConnect : IDisposable, IAsyncDisposable
     {
         try
         {
-            await _hubConnection.StartAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await _hubConnection.StartAsync(timeout.Token);
             Debug.WriteLine("SignalR connection established");
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Error starting connection: {ex}");
+            Trace.WriteLine($"SignalR connection failed: {ex.GetType().Name}");
         }
     }
 
@@ -65,7 +63,7 @@ public class SignalRConnect : IDisposable, IAsyncDisposable
     {
         _hubConnection.Closed += async error =>
         {
-            await Console.Error.WriteLineAsync($"[Gml.Protect] Connection closed: {error}");
+            await Console.Error.WriteLineAsync($"[Gml.Protect] Connection closed: {error?.GetType().Name}");
         };
 
         _hubConnection.On("RequestLauncherHash",

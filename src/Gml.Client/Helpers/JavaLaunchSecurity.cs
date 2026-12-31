@@ -227,7 +227,9 @@ internal static class JavaLaunchSecurity
         {
             if (NativeLibrarySecurity.IsPathInsideRoot(installationDirectory, path, workingDirectory))
             {
-                yield return NativeLibrarySecurity.ResolvePath(path, workingDirectory);
+                var resolved = NativeLibrarySecurity.ResolvePath(path, workingDirectory);
+                SystemIoProcedures.CheckWritePath(installationDirectory, resolved);
+                yield return resolved;
             }
         }
     }

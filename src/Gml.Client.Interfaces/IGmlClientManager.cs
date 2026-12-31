@@ -31,9 +31,10 @@ public interface IGmlClientManager : IDisposable
         CancellationToken cancellationToken = default);
     Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfoOffline(ProfileCreateInfoDto profileDto);
     public Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, Action<LaunchStage>? stage = null);
     Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken = default);
-    Task DownloadNotInstalledFiles(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken);
+    Task DownloadNotInstalledFiles(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken,
+        Action<LaunchStage>? stage = null);
     Task<(ILauncherUser User, string Message, IEnumerable<string> Details)> Auth(string login, string password, string hwid);
     Task<(ILauncherUser User, string Message, IEnumerable<string> Details)> Auth(string accessToken);
     Task<(ILauncherUser User, string Message, IEnumerable<string> Details)> AuthWith2Fa(string login, string password, string hwid, string twoFactorCode);
@@ -44,7 +45,7 @@ public interface IGmlClientManager : IDisposable
     Task<IVersionFile?> GetActualVersion(OsType osType, Architecture osArch);
 
     Task UpdateCurrentLauncher((IVersionFile? ActualVersion, bool IsActuallVersion) versionInfo, OsType osType,
-        string originalFileName);
+        string originalFileName, CancellationToken cancellationToken = default);
 
     Task OpenServerConnection(ILauncherUser launcherUser);
     void ChangeInstallationFolder(string installationDirectory);

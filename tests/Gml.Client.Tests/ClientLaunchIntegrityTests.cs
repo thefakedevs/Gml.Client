@@ -95,6 +95,7 @@ public class ClientLaunchIntegrityTests
 
         public IGmlClientManager Manager { get; set; } = null!;
 
+        public IObservable<LaunchStage> StageChanged { get; } = new Subject<LaunchStage>();
         public IObservable<Process> GameLaunched => _gameLaunched;
 
         public Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo)

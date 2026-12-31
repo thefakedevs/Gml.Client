@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Gml.Client.Tests" />
     <ProjectReference Include="..\Gml.Client.GameLoader\Gml.Client.GameLoader.csproj" />
   </ItemGroup>
 

@@ -11,7 +11,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
-using System.Net.NetworkInformation;
 using System.Reactive.Subjects;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -36,7 +35,6 @@ public class GmlClientManager : IGmlClientManager
     private readonly OsType _osType;
     private readonly ISubject<bool> _profilesChanged = new Subject<bool>();
     private readonly ISubject<int> _progressChanged = new Subject<int>();
-    private readonly string _webSocketAddress;
     private readonly string _offlineProfilesDirectory;
 
     private SignalRConnect? _launchBackendConnection;
@@ -65,10 +63,6 @@ public class GmlClientManager : IGmlClientManager
 
         ProjectName = projectName;
 
-        if (HostUri.Scheme == Uri.UriSchemeHttps)
-            _webSocketAddress = "wss://" + HostUri.Host + (HostUri.IsDefaultPort ? "" : ":" + HostUri.Port);
-        else if (HostUri.Scheme == Uri.UriSchemeHttp)
-            _webSocketAddress = "ws://" + HostUri.Host + (HostUri.IsDefaultPort ? "" : ":" + HostUri.Port);
     }
 
     public Uri HostUri { get; set; }
@@ -178,35 +172,19 @@ public class GmlClientManager : IGmlClientManager
 
     public async Task UpdateCurrentLauncher(
         (IVersionFile? ActualVersion, bool IsActuallVersion) versionInfo,
-        OsType osType, string originalFileName)
+        OsType osType, string originalFileName, CancellationToken cancellationToken = default)
     {
-        var version = versionInfo.ActualVersion?.Version ?? "1.0.0.0";
-        var fileName = $"{Path.GetFileName(originalFileName)}-{version}{Path.GetExtension(originalFileName)}";
-        var installDirectory = new DirectoryInfo(InstallationDirectory);
-
-        var tempFile = new FileInfo(Path.Combine(Path.GetTempPath(), installDirectory.Name, version, fileName));
-
-        if (tempFile.Exists)
-        {
-            LauncherUpdater.Start(osType, tempFile.FullName, true);
-            return;
-        }
-
-        if (!tempFile.Directory!.Exists) tempFile.Directory.Create();
-
-        if (versionInfo.ActualVersion is null) throw new ArgumentException(nameof(versionInfo.ActualVersion));
-
+        var version = versionInfo.ActualVersion ?? throw new ArgumentException(nameof(versionInfo));
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = Path.Combine(Path.GetTempPath(), "GmlUpdate-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(directory, Path.GetFileName(originalFileName));
         _progressChanged.OnNext(0);
-
-        var content = await _apiProcedures.GetNewLauncher(versionInfo.ActualVersion.Guid);
-
-        var fs = new FileStream(tempFile.FullName, FileMode.OpenOrCreate);
-        await content.Stream.CopyToAsync(fs, content.Bytes,
-            new Progress<int>(percentage => { _progressChanged.OnNext(percentage); }));
-
+        if (version is not LauncherRelease release || !release.HasDigest)
+            throw new InvalidDataException("Launcher update blocked: missing SHA-256 metadata.");
+        await _apiProcedures.DownloadLauncher(release, target, _progressChanged, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         _progressChanged.OnNext(100);
-        fs.Close();
-        LauncherUpdater.FileReplaceAndRestart(osType, tempFile.FullName, originalFileName);
+        LauncherUpdater.FileReplaceAndRestart(osType, target, originalFileName);
     }
 
     public Task<ResponseMessage<ProfileReadInfoDto?>?> GetProfileInfo(ProfileCreateInfoDto profileDto,
@@ -247,12 +225,24 @@ public class GmlClientManager : IGmlClientManager
     }
 
     public async Task<Process> GetProcess(ProfileReadInfoDto profileDto, OsType osType, bool isOffline = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Action<LaunchStage>? stage = null)
     {
-        await ValidateClientIntegrity(profileDto, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-
-        return await _apiProcedures.GetProcess(profileDto, InstallationDirectory, osType, isOffline);
+        stage?.Invoke(LaunchStage.CreatingProcess);
+        var process = await _apiProcedures.GetProcess(profileDto, InstallationDirectory, osType, isOffline);
+        try
+        {
+            // Watchers are active before the final scan. Never reuse the pre-update hashes.
+            stage?.Invoke(LaunchStage.FinalIntegrityCheck);
+            await ValidateClientIntegrity(profileDto, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return process;
+        }
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
     }
 
     public Task ValidateClientIntegrity(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken = default)
@@ -261,24 +251,44 @@ public class GmlClientManager : IGmlClientManager
     }
 
     public async Task DownloadNotInstalledFiles(ProfileReadInfoDto profileInfo,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Action<LaunchStage>? stage = null)
     {
+        stage?.Invoke(LaunchStage.ValidatingBeforeUpdate);
         var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
-        var lockedFiles = await _systemProcedures.RemoveFiles(InstallationDirectory, validateResult.ToDelete);
+        stage?.Invoke(LaunchStage.Cleaning);
+        const int maxAutomaticRemovals = 50;
+        var profileRoot = SystemIoProcedures.ResolveInstallationPath(InstallationDirectory, profileInfo.ReleativePath)
+            .TrimEnd(Path.DirectorySeparatorChar);
+        var gameRoot = Path.GetFullPath(Path.Combine(InstallationDirectory, "game data"));
+        if (validateResult.ToDelete.Length > maxAutomaticRemovals ||
+            validateResult.ToDelete.Any(file =>
+                !ManagedGameFileSecurity.IsManagedExecutable(file) ||
+                !NativeLibrarySecurity.PathComparer.Equals(Path.GetDirectoryName(profileRoot), gameRoot) ||
+                !NativeLibrarySecurity.IsPathInsideDirectory(profileRoot,
+                    Path.Combine(InstallationDirectory, SystemIoProcedures.NormalizePath(file.Directory)))))
+            throw new FileLoadException($"Unsafe cleanup blocked ({validateResult.ToDelete.Length} executable files).");
+
+        foreach (var file in validateResult.ToDelete)
+            SystemIoProcedures.CheckWritePath(InstallationDirectory,
+                SystemIoProcedures.ResolveInstallationPath(InstallationDirectory, file.Directory));
+
+        var lockedFiles = await _systemProcedures.QuarantineFiles(InstallationDirectory, validateResult.ToDelete, cancellationToken);
         if (lockedFiles.Count > 0)
         {
             // Launch must not continue while unverified/locked executables remain on disk.
             throw new LockedGameFileException(lockedFiles);
         }
         cancellationToken.ThrowIfCancellationRequested();
-        await _apiProcedures.DownloadFiles(InstallationDirectory, validateResult.ToUpdate, 60, cancellationToken);
+        stage?.Invoke(LaunchStage.Downloading);
+        await _apiProcedures.DownloadFiles(InstallationDirectory, validateResult.ToUpdate, 60, cancellationToken,
+            () => stage?.Invoke(LaunchStage.VerifyingDownload));
     }
 
     private async Task EnsureManagedClientFilesAreCurrent(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken)
     {
-        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken);
+        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken, managedOnly: true);
         cancellationToken.ThrowIfCancellationRequested();
         var integrityViolations = validateResult.ToUpdate
             .Concat(validateResult.ToDelete)
@@ -368,7 +378,7 @@ public class GmlClientManager : IGmlClientManager
             _profilesChangedEvent = null;
         }
 
-        _launchBackendConnection = new SignalRConnect($"{_webSocketAddress}/ws/launcher", launcherUser);
+        _launchBackendConnection = new SignalRConnect(new Uri(HostUri, "/ws/launcher").AbsoluteUri, launcherUser);
         _profilesChangedEvent ??= _launchBackendConnection.ProfilesChanges.Subscribe(_profilesChanged);
         await _launchBackendConnection.BuildAndConnect();
     }
@@ -386,6 +396,7 @@ public class GmlClientManager : IGmlClientManager
 
     void IDisposable.Dispose()
     {
+        _apiProcedures.DisposeWatchers();
         _launchBackendConnection?.Dispose();
         _profilesChangedEvent?.Dispose();
     }
@@ -415,34 +426,14 @@ public class GmlClientManager : IGmlClientManager
         return ApiProcedures.CheckBackend(hostUrl);
     }
 
-    public static string CheckApiStatus(params string[] hosts)
+    // Called by the splash screen before the first authenticated API request.
+    public async Task<bool> SelectBackendAsync(string secondary)
     {
-        foreach (var host in hosts)
-        {
-            try
-            {
-                var ping = new Ping();
-                var uri = new Uri(host);
-                var reply = ping.Send(uri.Host, 1000);
-
-                if (reply is not null && reply.Status == IPStatus.Success && CheckApiAsync(host).Result)
-                {
-                    return host;
-                }
-            }
-            catch (AggregateException exception)
-            {
-                if (exception.InnerException is HttpRequestException)
-                {
-                    Console.WriteLine($"Host {host} is not available");
-                }
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine(e);
-            }
-        }
-
-        return hosts.First();
+        if (await CheckApiAsync(HostUri.AbsoluteUri).ConfigureAwait(false)) return true;
+        if (!Uri.TryCreate(secondary, UriKind.Absolute, out var fallback) || fallback == HostUri ||
+            !await CheckApiAsync(fallback.AbsoluteUri).ConfigureAwait(false)) return false;
+        _apiProcedures.SetStartupHost(fallback);
+        HostUri = fallback;
+        return true;
     }
 }

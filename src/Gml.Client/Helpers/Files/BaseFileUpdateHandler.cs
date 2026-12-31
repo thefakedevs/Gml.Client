@@ -1,7 +1,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -11,64 +10,65 @@ using Gml.Dto.Profile;
 
 namespace Gml.Client.Helpers.Files;
 
-public class BaseFileUpdateHandler(CancellationToken cancellationToken = default) : IFileUpdateHandler
+public class BaseFileUpdateHandler(CancellationToken cancellationToken = default, bool managedOnly = false) : IFileUpdateHandler
 {
-    public virtual async Task<FileValidationResult> ValidateFilesAsync(
+    public virtual Task<FileValidationResult> ValidateFilesAsync(
         ProfileReadInfoDto profileInfo,
         string rootDirectory)
     {
         var localFiles = new List<ProfileFileReadDto>();
-        var profilePath = Path.Combine(rootDirectory, profileInfo.ReleativePath);
+        var profilePath = SystemIoProcedures.ResolveInstallationPath(rootDirectory, profileInfo.ReleativePath);
 
-        var files = Directory.Exists(profilePath)
-            ? Directory.GetFiles(profilePath, "*.*", SearchOption.AllDirectories)
-            : [];
-
-        var assetsPath = Path.Combine(rootDirectory, "shared data", "assets");
-        var assetsFiles = Directory.Exists(assetsPath)
-            ? Directory.GetFiles(assetsPath, "*.*", SearchOption.AllDirectories)
-            : [];
-
-        var runtimePath = Path.Combine(rootDirectory, "shared data", "runtime");
-        var runtimeFiles = Directory.Exists(runtimePath)
-            ? Directory.GetFiles(runtimePath, "*.*", SearchOption.AllDirectories)
-            : [];
-
-        var libraryFiles = GetCurrentProfileNativeLibraryFiles(profileInfo, rootDirectory)
+        var roots = new[]
+        {
+            profilePath,
+            SystemIoProcedures.ResolveInstallationPath(rootDirectory, "shared data/assets"),
+            SystemIoProcedures.ResolveInstallationPath(rootDirectory, "shared data/runtime")
+        };
+        var paths = roots.Where(Directory.Exists)
+            .SelectMany(EnumerateTree)
+            .Concat(GetCurrentProfileNativeLibraryFiles(profileInfo, rootDirectory))
             .Concat(GetCurrentProfileSharedLibraryExecutableFiles(profileInfo, rootDirectory));
-
-        foreach (var filePath in files
-                     .Concat(assetsFiles)
-                     .Concat(runtimeFiles)
-                     .Concat(libraryFiles)
-                     .Distinct(NativeLibrarySecurity.PathComparer))
+        var seen = new HashSet<string>(NativeLibrarySecurity.PathComparer);
+        foreach (var path in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var relativePath = Path.GetRelativePath(rootDirectory, filePath);
-            var fileInfo = new FileInfo(filePath);
-            // Используем Path.DirectorySeparatorChar для нормализации пути
-
-            var directory = Path.Combine(
-                Path.GetDirectoryName(relativePath)?.Replace('\\', Path.DirectorySeparatorChar)
-                    .Replace('/', Path.DirectorySeparatorChar)
-                ?? string.Empty,
-                fileInfo.Name);
+            SystemIoProcedures.RejectLink(path);
+            if (!ManagedGameFileSecurity.IsManagedExecutablePath(path) || !seen.Add(path)) continue;
 
             localFiles.Add(new ProfileFileReadDto
             {
-                Name = fileInfo.Name,
-                Directory = Path.DirectorySeparatorChar + SystemIoProcedures.NormalizePath(directory),
-                Size = fileInfo.Length,
+                Name = Path.GetFileName(path),
+                Size = new FileInfo(path).Length,
+                Directory = Path.DirectorySeparatorChar + Path.GetRelativePath(rootDirectory, path)
             });
         }
 
         var result = new FileValidationResult
         {
             FilesToDelete = localFiles,
-            FilesToUpdate = profileInfo.Files
+            FilesToUpdate = managedOnly ? profileInfo.Files.Where(ManagedGameFileSecurity.IsManagedExecutable) : profileInfo.Files
         };
 
-        return result;
+        return Task.FromResult(result);
+    }
+
+    private IEnumerable<string> EnumerateTree(string root)
+    {
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count != 0)
+        {
+            var directory = pending.Pop();
+            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Cannot scan linked profile entries.");
+                if (entry is DirectoryInfo) pending.Push(entry.FullName);
+                else yield return entry.FullName;
+            }
+        }
     }
 
     private static IEnumerable<string> GetCurrentProfileNativeLibraryFiles(
@@ -78,11 +78,11 @@ public class BaseFileUpdateHandler(CancellationToken cancellationToken = default
         return profileInfo.Files
             .Where(file => NativeLibrarySecurity.IsNativeLibrary(file.Directory))
             .Select(file => Path.GetDirectoryName(
-                Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+                SystemIoProcedures.ResolveInstallationPath(rootDirectory, file.Directory)))
             .Where(directory => !string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
             .Select(directory => Path.GetFullPath(directory!))
             .Distinct(NativeLibrarySecurity.PathComparer)
-            .SelectMany(directory => Directory.GetFiles(directory, "*.*", SearchOption.TopDirectoryOnly));
+            .SelectMany(directory => Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly));
     }
 
     private static IEnumerable<string> GetCurrentProfileSharedLibraryExecutableFiles(
@@ -92,11 +92,11 @@ public class BaseFileUpdateHandler(CancellationToken cancellationToken = default
         var sharedLibraryDirectories = profileInfo.Files
             .Where(ManagedGameFileSecurity.IsSharedLibraryFile)
             .Select(file => Path.GetDirectoryName(
-                Path.Combine(rootDirectory, SystemIoProcedures.NormalizePath(file.Directory))))
+                SystemIoProcedures.ResolveInstallationPath(rootDirectory, file.Directory)))
             .Where(directory => !string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
             .Select(directory => Path.GetFullPath(directory!));
 
-        var sharedCustomDirectory = Path.Combine(rootDirectory, "shared data", "libraries", "custom");
+        var sharedCustomDirectory = SystemIoProcedures.ResolveInstallationPath(rootDirectory, "shared data/libraries/custom");
         if (Directory.Exists(sharedCustomDirectory))
         {
             sharedLibraryDirectories = sharedLibraryDirectories.Append(Path.GetFullPath(sharedCustomDirectory));
@@ -104,7 +104,7 @@ public class BaseFileUpdateHandler(CancellationToken cancellationToken = default
 
         return sharedLibraryDirectories
             .Distinct(NativeLibrarySecurity.PathComparer)
-            .SelectMany(directory => Directory.GetFiles(directory, "*.*", SearchOption.TopDirectoryOnly))
+            .SelectMany(directory => Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
             .Where(ManagedGameFileSecurity.IsManagedExecutablePath);
     }
 }

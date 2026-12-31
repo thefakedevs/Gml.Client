@@ -9,17 +9,24 @@ public class Tests
 {
     private IGmlClientManager Client { get; set; }
 
+    private LaunchPipelineTests.LocalServer _server;
+    private DirectoryInfo _root;
+
     [TearDown]
-    public void TearDown()
+    public async Task TearDown()
     {
         Client.Dispose();
+        await _server.DisposeAsync();
+        _root.Delete(true);
     }
 
     [SetUp]
     public void Setup()
     {
-        var localDirectory = Environment.CurrentDirectory;
-        var baseAddress = "https://gmlb.recloud.tech";
+        _root = Directory.CreateTempSubdirectory("gml-tests-");
+        _server = new LaunchPipelineTests.LocalServer("""{"data":[{"name":"test"}]}""");
+        var localDirectory = _root.FullName;
+        var baseAddress = _server.Address;
 
         Client = new GmlClientManager(localDirectory, baseAddress, new GameLoader(), "GmlLauncher", OsType.Linux);
 
@@ -35,7 +42,7 @@ public class Tests
     {
         var clients = await Client.GetProfiles();
 
-        Assert.That(clients, Is.Not.Null);
+        Assert.That(clients.Data, Has.Count.EqualTo(1));
     }
 
     [Test]

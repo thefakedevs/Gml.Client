@@ -16,6 +16,15 @@ namespace Gml.Client;
 
 public class GameLoader : IGameLoader
 {
+    private readonly Subject<LaunchStage> _stages = new();
+    public IObservable<LaunchStage> StageChanged => _stages.AsObservable();
+
+    private void Report(LaunchStage stage)
+    {
+        Trace.WriteLine($"Launch: {stage}");
+        _stages.OnNext(stage);
+    }
+
     private ISubject<Process> _gameLaunched = new Subject<Process>();
     private Process? _process;
     private IDisposable? _processLifetimeGuard;
@@ -65,43 +74,18 @@ public class GameLoader : IGameLoader
     {
         if (isOnline)
         {
-            await Manager.DownloadNotInstalledFiles(profile, cancellationToken);
+            await Manager.DownloadNotInstalledFiles(profile, cancellationToken, Report);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        _process = await Manager.GetProcess(profile, osType, !isOnline, cancellationToken);
-
-        _process.OutputDataReceived += (_, e) =>
-        {
-            if (!string.IsNullOrEmpty(e.Data))
-            {
-                Debug.WriteLine(e.Data);
-                // _logHandler.ProcessLogs(e.Data);
-            }
-        };
-
-        _process.ErrorDataReceived += (sender, e) =>
-        {
-            if (e.Data is null || string.IsNullOrEmpty(e.Data))
-            {
-                return;
-            }
-
-            Debug.WriteLine(e.Data);
-
-            // _logHandler.ProcessLogs(e.Data);
-        };
-
-        // UpdateProgress(
-        //     LocalizationService.GetString(ResourceKeysDictionary.Launching),
-        //     LocalizationService.GetString(ResourceKeysDictionary.PreparingLaunch),
-        //     true);
-        //
-        // return process;
+        using var process = await Manager.GetProcess(profile, osType, !isOnline, cancellationToken, Report);
+        // Never forward raw Java lines: they can contain credentials and launch arguments.
+        process.OutputDataReceived += (_, e) => LogOutput("stdout", e.Data);
+        process.ErrorDataReceived += (_, e) => LogOutput("stderr", e.Data);
+        Report(LaunchStage.Starting);
         cancellationToken.ThrowIfCancellationRequested();
-        await Manager.ValidateClientIntegrity(profile, cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        _process.Start();
+        process.Start();
+        _process = process;
 
         try
         {
@@ -111,6 +95,7 @@ public class GameLoader : IGameLoader
         catch
         {
             TryKillProcess(_process);
+            _process = null;
             throw;
         }
 
@@ -118,6 +103,7 @@ public class GameLoader : IGameLoader
         {
             _process.BeginOutputReadLine();
             _process.BeginErrorReadLine();
+            Report(LaunchStage.Running);
             _gameLaunched.OnNext(_process);
 
 #if NET8_0
@@ -129,6 +115,24 @@ public class GameLoader : IGameLoader
         {
             _processLifetimeGuard.Dispose();
             _processLifetimeGuard = null;
+            _process = null;
+        }
+    }
+
+    private static readonly string[] ErrorMarkers =
+    [
+        "OutOfMemoryError", "ClassNotFoundException", "UnsupportedClassVersionError",
+        "NoClassDefFoundError", "UnsatisfiedLinkError", "Exception", "ERROR", "FATAL"
+    ];
+
+    private static void LogOutput(string channel, string? line)
+    {
+        if (string.IsNullOrEmpty(line)) return;
+        foreach (var marker in ErrorMarkers)
+        {
+            if (!line.Contains(marker)) continue;
+            Trace.WriteLine($"Java {channel}: {marker}");
+            break;
         }
     }
 

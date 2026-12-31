@@ -44,6 +44,6 @@ public class WhiteListFileDecorator : IFileUpdateHandler
         return profileInfo.WhiteListFiles.Any(w =>
             SystemIoProcedures.NormalizePath(w.Directory).Equals(
                 SystemIoProcedures.NormalizePath(file.Directory),
-                StringComparison.OrdinalIgnoreCase));
+                NativeLibrarySecurity.PathComparison));
     }
 }
