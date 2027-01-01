@@ -47,9 +47,22 @@ public class HashValidationDecorator : IFileUpdateHandler
                 return string.Equals(hash, file.Hash, System.StringComparison.OrdinalIgnoreCase);
             }
 
-            var (selected, valid) = ApiProcedures.IsOptionalMod(path)
+            var isOptionalMod = ApiProcedures.IsOptionalMod(path);
+            var (selected, valid) = isOptionalMod
                 ? OptionalMod.Select(path, Matches)
                 : (path, Matches(path));
+            if (isOptionalMod)
+            {
+                // Downloaded optional mods are user property: never clean up or replace either variant.
+                unknown.Remove(Path.GetRelativePath(rootDirectory, path));
+                unknown.Remove(Path.GetRelativePath(rootDirectory, path + ".disabled"));
+                if (File.Exists(path) && !valid)
+                    filesToUpdate.Add(file);
+                else if (valid && path.EndsWith(".jar", System.StringComparison.OrdinalIgnoreCase))
+                    sources[Path.GetRelativePath(rootDirectory, path).Replace('\\', '/')] = file.Hash;
+                continue;
+            }
+
             unknown.Remove(Path.GetRelativePath(rootDirectory, selected));
             if (!valid && !LocalWebServerConfig.ShouldKeep(profileInfo, rootDirectory, path))
                 filesToUpdate.Add(file);

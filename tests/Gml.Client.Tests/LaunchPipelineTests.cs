@@ -251,7 +251,7 @@ public partial class LaunchPipelineTests
     }
 
     [Test, Platform("Win")]
-    public async Task LocalHttpDownloadsTwoModsAndLaunchesStub()
+    public async Task LocalHttpDownloadsRequiredModSkipsOptionalAndLaunchesStub()
     {
         using var server = new TcpListener(IPAddress.Loopback, 0);
         server.Start();
@@ -263,16 +263,16 @@ public partial class LaunchPipelineTests
         loader.GameLaunched.Subscribe(_ => launched = true);
         using var source = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var launch = loader.StartGameAsync(new() { Data = profile }, true, source.Token);
-        for (var i = 0; i < 2; i++)
+        using (var socket = await server.AcceptTcpClientAsync(source.Token))
         {
-            using var socket = await server.AcceptTcpClientAsync(source.Token);
             var stream = socket.GetStream();
             await stream.ReadAsync(new byte[4096], source.Token);
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nverified"u8.ToArray());
         }
         await launch.WaitAsync(source.Token);
         Assert.That(launched, Is.True);
-        Assert.That(File.Exists(Path.Combine(_root, optional.Directory + ".disabled")), Is.True);
+        Assert.That(File.Exists(Path.Combine(_root, optional.Directory)), Is.False);
+        Assert.That(File.Exists(Path.Combine(_root, optional.Directory + ".disabled")), Is.False);
         await manager.ValidateClientIntegrity(profile);
     }
 }

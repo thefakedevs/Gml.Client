@@ -50,16 +50,17 @@ public partial class LaunchPipelineTests
         }
     }
 
-    [TestCase("missing", "missing", false, 1)]
-    [TestCase("missing", "invalid", false, 1)]
-    [TestCase("missing", "valid", false, 0)]
-    [TestCase("valid", "missing", true, 0)]
-    [TestCase("valid", "invalid", true, 0)]
-    [TestCase("valid", "valid", true, 0)]
-    [TestCase("invalid", "missing", true, 1)]
-    [TestCase("invalid", "valid", false, 0)]
-    [TestCase("invalid", "invalid", false, 1)]
-    public async Task OptionalVariants(string enabled, string disabled, bool keepEnabled, int downloads)
+    [TestCase("missing", "missing", 0)]
+    [TestCase("missing", "invalid", 0)]
+    [TestCase("missing", "valid", 0)]
+    [TestCase("valid", "missing", 0)]
+    [TestCase("valid", "invalid", 0)]
+    [TestCase("valid", "valid", 0)]
+    [TestCase("invalid", "missing", 1)]
+    [TestCase("invalid", "valid", 1)]
+    [TestCase("invalid", "invalid", 1)]
+    public async Task OptionalVariantsArePreservedAndNotDownloadedAutomatically(
+        string enabled, string disabled, int updates)
     {
         await using var server = new LocalServer();
         using var manager = new GmlClientManager(_root, server.Address, new GameLoader(), "test", OsType.Windows);
@@ -68,34 +69,197 @@ public partial class LaunchPipelineTests
         {
             if (state != "missing") File.WriteAllText(file, state == "valid" ? "verified" : "tampered");
         }
+        void AssertState(string file, string state)
+        {
+            if (state == "missing")
+                Assert.That(File.Exists(file), Is.False);
+            else
+                Assert.That(File.ReadAllText(file), Is.EqualTo(state == "valid" ? "verified" : "tampered"));
+        }
         Write(path, enabled);
         Write(path + ".disabled", disabled);
         var profile = Profile(Entry(Optional));
         var plan = await new SystemIoProcedures(_root, OsType.Windows).ValidateFilesAsync(profile, _root);
-        Assert.That(plan.ToUpdate, Has.Length.EqualTo(downloads));
-        if (enabled == "invalid" && disabled == "valid")
-            Assert.That(plan.ToDelete.Select(f => f.Name), Is.EqualTo(new[] { Path.GetFileName(path) }));
+        Assert.That(plan.ToUpdate, Has.Length.EqualTo(updates));
+        Assert.That(plan.ToDelete, Is.Empty);
+
         await manager.DownloadNotInstalledFiles(profile);
-        await manager.ValidateClientIntegrity(profile);
+
+        Assert.That(server.Requests, Is.Zero);
+        if (updates == 0)
+            Assert.DoesNotThrowAsync(() => manager.ValidateClientIntegrity(profile));
+        else
+            Assert.ThrowsAsync<FileLoadException>(() => manager.ValidateClientIntegrity(profile));
+        AssertState(path, enabled);
+        AssertState(path + ".disabled", disabled);
+    }
+
+    [Test]
+    public async Task AutomaticDownloadSkipsMissingOptionalMod()
+    {
+        await using var server = new LocalServer();
+        using var manager = new GmlClientManager(_root, server.Address, new GameLoader(), "test", OsType.Windows);
+        var required = Entry();
+        var optional = Entry(Optional);
+        var profile = Profile(required, optional);
+
         await manager.DownloadNotInstalledFiles(profile);
-        Assert.That(File.ReadAllBytes(keepEnabled ? path : path + ".disabled"), Is.EqualTo(Payload));
-        Assert.That(File.Exists(keepEnabled ? path + ".disabled" : path), Is.False);
-        Assert.That(server.Requests, Is.EqualTo(downloads));
+
+        Assert.That(server.Requests, Is.EqualTo(1));
+        Assert.That(File.ReadAllBytes(Path.Combine(_root, required.Directory)), Is.EqualTo(Payload));
+        Assert.That(File.Exists(Path.Combine(_root, optional.Directory)), Is.False);
+        Assert.That(File.Exists(Path.Combine(_root, optional.Directory + ".disabled")), Is.False);
+        Assert.DoesNotThrowAsync(() => manager.ValidateClientIntegrity(profile));
     }
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task DirectDownloadDoesNotReplaceValidDisabled(bool brokenEnabled)
+    public void DirectDownloadDoesNotReplaceExistingVariants(bool brokenEnabled)
     {
         var path = Path.Combine(_root, Optional);
         if (brokenEnabled) File.WriteAllText(path, "tampered");
         File.WriteAllBytes(path + ".disabled", Payload);
         var handler = new Handler(() => throw new AssertionException("Unexpected HTTP"));
         using var client = Client(handler);
-        await new ApiProcedures(client, OsType.Windows).DownloadFiles(_root, [Entry(Optional)], 2);
+        var api = new ApiProcedures(client, OsType.Windows);
+        if (brokenEnabled)
+            Assert.ThrowsAsync<InvalidDataException>(() => api.DownloadFiles(_root, [Entry(Optional)], 2));
+        else
+            Assert.DoesNotThrowAsync(() => api.DownloadFiles(_root, [Entry(Optional)], 2));
         Assert.That(handler.Attempts, Is.Zero);
         Assert.That(File.ReadAllBytes(path + ".disabled"), Is.EqualTo(Payload));
         Assert.That(File.Exists(path), Is.EqualTo(brokenEnabled));
+        if (brokenEnabled) Assert.That(File.ReadAllText(path), Is.EqualTo("tampered"));
+    }
+
+    [Test]
+    public void DirectDownloadDoesNotReplaceInvalidDisabled()
+    {
+        var path = Path.Combine(_root, Optional);
+        File.WriteAllText(path + ".disabled", "tampered");
+        var handler = new Handler(() => throw new AssertionException("Unexpected HTTP"));
+        using var client = Client(handler);
+        var api = new ApiProcedures(client, OsType.Windows);
+
+        Assert.ThrowsAsync<InvalidDataException>(() => api.DownloadFiles(_root, [Entry(Optional)], 2));
+
+        Assert.That(handler.Attempts, Is.Zero);
+        Assert.That(File.ReadAllText(path + ".disabled"), Is.EqualTo("tampered"));
+        Assert.That(File.Exists(path), Is.False);
+    }
+
+    [Test]
+    public void DirectDownloadDoesNotReplaceOptionalFileCreatedDuringDownload()
+    {
+        var path = Path.Combine(_root, Optional);
+        var handler = new Handler(() =>
+        {
+            File.WriteAllText(path + ".disabled", "tampered");
+            return new HttpResponseMessage { Content = new ByteArrayContent(Payload) };
+        });
+        using var client = Client(handler);
+        var api = new ApiProcedures(client, OsType.Windows);
+
+        Assert.ThrowsAsync<InvalidDataException>(() => api.DownloadFiles(_root, [Entry(Optional)], 2));
+
+        Assert.That(handler.Attempts, Is.EqualTo(1));
+        Assert.That(File.ReadAllText(path + ".disabled"), Is.EqualTo("tampered"));
+        Assert.That(Directory.GetFiles(_root, "*.part", SearchOption.AllDirectories), Is.Empty);
+    }
+
+    [Test]
+    public async Task DirectDownloadInstallsMissingOptionalMod()
+    {
+        var path = Path.Combine(_root, Optional);
+        var handler = new Handler(() => new HttpResponseMessage { Content = new ByteArrayContent(Payload) });
+        using var client = Client(handler);
+
+        await new ApiProcedures(client, OsType.Windows).DownloadFiles(_root, [Entry(Optional)], 2);
+
+        Assert.That(handler.Attempts, Is.EqualTo(1));
+        Assert.That(File.ReadAllBytes(path + ".disabled"), Is.EqualTo(Payload));
+        Assert.That(File.Exists(path), Is.False);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ToggleOptionalModValidatesDisabledFile(bool valid)
+    {
+        using var manager = new GmlClientManager(_root, "http://localhost/", new GameLoader(), "test", OsType.Windows);
+        var path = Path.Combine(_root, Optional);
+        var disabled = path + ".disabled";
+        var content = valid ? "verified" : "tampered";
+        File.WriteAllText(disabled, content);
+
+        var result = manager.ToggleOptionalMod(disabled, true, Entry(Optional));
+
+        Assert.That(result, Is.EqualTo(valid));
+        Assert.That(File.Exists(path), Is.EqualTo(valid));
+        Assert.That(File.Exists(disabled), Is.EqualTo(!valid));
+        Assert.That(File.ReadAllText(valid ? path : disabled), Is.EqualTo(content));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ToggleOptionalModDoesNotOverwriteSecondCopy(bool enable)
+    {
+        using var manager = new GmlClientManager(_root, "http://localhost/", new GameLoader(), "test", OsType.Windows);
+        var path = Path.Combine(_root, Optional);
+        var disabled = path + ".disabled";
+        File.WriteAllBytes(path, Payload);
+        File.WriteAllBytes(disabled, Payload);
+
+        var result = manager.ToggleOptionalMod(enable ? disabled : path, enable, Entry(Optional));
+
+        Assert.That(result, Is.False);
+        Assert.That(File.ReadAllBytes(path), Is.EqualTo(Payload));
+        Assert.That(File.ReadAllBytes(disabled), Is.EqualTo(Payload));
+    }
+
+    [Test]
+    public void ToggleOptionalModRequiresManifestToEnable()
+    {
+        using var manager = new GmlClientManager(_root, "http://localhost/", new GameLoader(), "test", OsType.Windows);
+        var path = Path.Combine(_root, Optional);
+        var disabled = path + ".disabled";
+        File.WriteAllBytes(disabled, Payload);
+
+        var result = manager.ToggleOptionalMod(disabled, true);
+
+        Assert.That(result, Is.False);
+        Assert.That(File.Exists(path), Is.False);
+        Assert.That(File.ReadAllBytes(disabled), Is.EqualTo(Payload));
+    }
+
+    [Test]
+    public void ToggleOptionalModRejectsNonOptionalFile()
+    {
+        using var manager = new GmlClientManager(_root, "http://localhost/", new GameLoader(), "test", OsType.Windows);
+        var entry = Entry();
+        var path = Path.Combine(_root, entry.Directory);
+        var disabled = path + ".disabled";
+        File.WriteAllBytes(disabled, Payload);
+
+        var result = manager.ToggleOptionalMod(disabled, true, entry);
+
+        Assert.That(result, Is.False);
+        Assert.That(File.Exists(path), Is.False);
+        Assert.That(File.ReadAllBytes(disabled), Is.EqualTo(Payload));
+    }
+
+    [Test]
+    public void ToggleOptionalModRejectsMismatchedManifestEntry()
+    {
+        using var manager = new GmlClientManager(_root, "http://localhost/", new GameLoader(), "test", OsType.Windows);
+        var path = Path.Combine(_root, Optional);
+        var disabled = path + ".disabled";
+        File.WriteAllBytes(disabled, Payload);
+
+        var result = manager.ToggleOptionalMod(disabled, true, Entry());
+
+        Assert.That(result, Is.False);
+        Assert.That(File.Exists(path), Is.False);
+        Assert.That(File.ReadAllBytes(disabled), Is.EqualTo(Payload));
     }
 
     [TestCase(0)]

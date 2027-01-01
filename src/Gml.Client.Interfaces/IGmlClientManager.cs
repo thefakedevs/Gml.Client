@@ -52,7 +52,7 @@ public interface IGmlClientManager : IDisposable
     Task<IPlayerTexture?> GetTexturesByName(string userName);
     Task<ILauncherUser?> RefreshUserProfile(string accessToken);
     Task<ResponseMessage<List<ModReadDto>>> GetOptionalMods(string profileName, string accessToken);
-    bool ToggleOptionalMod(string path, bool isEnebled);
+    bool ToggleOptionalMod(string path, bool isEnebled, ProfileFileReadDto? expectedFile = null);
 
     Task DownloadFiles(ProfileFileReadDto[] profileInfo,
         CancellationToken cancellationToken = default);

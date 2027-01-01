@@ -13,6 +13,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Reactive.Subjects;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Gml.Client.Helpers.Files;
@@ -100,11 +101,40 @@ public class GmlClientManager : IGmlClientManager
         return _apiProcedures.GetOptionalMods(profileName, accessToken);
     }
 
-    public bool ToggleOptionalMod(string path, bool isEnebled)
+    public bool ToggleOptionalMod(string path, bool isEnebled, ProfileFileReadDto? expectedFile = null)
     {
         try
         {
+            var sourceIsDisabled = path.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase);
+            var enabledPath = sourceIsDisabled
+                ? path.Substring(0, path.Length - ".disabled".Length)
+                : path;
+            if (!ApiProcedures.IsOptionalMod(enabledPath) || isEnebled != sourceIsDisabled ||
+                !NativeLibrarySecurity.IsPathInsideRoot(InstallationDirectory, enabledPath))
+                return false;
+            SystemIoProcedures.CheckWritePath(InstallationDirectory, path);
+
+            if (isEnebled)
+            {
+                if (expectedFile is null) return false;
+                var expectedPath = Path.GetFullPath(SystemIoProcedures.ResolveInstallationPath(
+                        InstallationDirectory, expectedFile.Directory))
+                    .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+                var localEnabledPath = Path.GetFullPath(enabledPath)
+                    .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+                if (!NativeLibrarySecurity.PathComparer.Equals(expectedPath, localEnabledPath) ||
+                    !string.Equals(expectedFile.Name, Path.GetFileName(enabledPath), StringComparison.OrdinalIgnoreCase))
+                    return false;
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length != expectedFile.Size) return false;
+                using var algorithm = SHA1.Create();
+                var hash = SystemHelper.CalculateFileHash(path, algorithm);
+                if (!hash.Equals(expectedFile.Hash, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+
             var newFileName = _apiProcedures.ToggleOptionalMod(path, isEnebled);
+            if (File.Exists(newFileName)) return false;
+            SystemIoProcedures.CheckWritePath(InstallationDirectory, newFileName);
             File.Move(path, newFileName);
         }
         catch
@@ -282,7 +312,11 @@ public class GmlClientManager : IGmlClientManager
         }
         cancellationToken.ThrowIfCancellationRequested();
         stage?.Invoke(LaunchStage.Downloading);
-        await _apiProcedures.DownloadFiles(InstallationDirectory, validateResult.ToUpdate, 60, cancellationToken,
+        // Optional mods are downloaded only after an explicit action on the mods page.
+        var filesToDownload = validateResult.ToUpdate
+            .Where(file => !ApiProcedures.IsOptionalMod(file.Directory))
+            .ToArray();
+        await _apiProcedures.DownloadFiles(InstallationDirectory, filesToDownload, 60, cancellationToken,
             () => stage?.Invoke(LaunchStage.VerifyingDownload));
     }
 

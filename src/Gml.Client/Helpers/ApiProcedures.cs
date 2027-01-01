@@ -694,7 +694,8 @@ public class ApiProcedures
         var path = SystemIoProcedures.ResolveInstallationPath(root, file.Directory);
         SystemIoProcedures.CheckWritePath(root, path);
 
-        if (IsOptionalMod(path))
+        var optionalMod = IsOptionalMod(path);
+        if (optionalMod)
         {
             SystemIoProcedures.CheckWritePath(root, path + ".disabled");
             using var algorithm = System.Security.Cryptography.SHA1.Create();
@@ -704,6 +705,8 @@ public class ApiProcedures
                 SystemHelper.CalculateFileHash(candidate, algorithm, buffer, token)
                     .Equals(file.Hash, StringComparison.OrdinalIgnoreCase));
             if (selection.Valid) return;
+            if (File.Exists(selection.Path))
+                throw new InvalidDataException("An existing optional mod cannot be replaced.");
             path = selection.Path;
         }
 
@@ -759,6 +762,8 @@ public class ApiProcedures
 
             token.ThrowIfCancellationRequested();
             SystemIoProcedures.CheckWritePath(root, path);
+            if (optionalMod && File.Exists(path))
+                throw new InvalidDataException("An existing optional mod cannot be replaced.");
             if (File.Exists(path))
                 File.Replace(part, path, null);
             else
