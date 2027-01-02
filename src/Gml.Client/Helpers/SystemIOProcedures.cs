@@ -237,11 +237,12 @@ public class SystemIoProcedures
 
     public async Task<(ProfileFileReadDto[] ToUpdate, ProfileFileReadDto[] ToDelete)> ValidateFilesAsync(
         ProfileReadInfoDto profileInfo,
-        string rootDirectory, CancellationToken cancellationToken = default, bool managedOnly = false)
+        string rootDirectory, CancellationToken cancellationToken = default, bool managedOnly = false,
+        Action<int, int>? progress = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         IFileUpdateHandler handler = new BaseFileUpdateHandler(cancellationToken, managedOnly);
-        handler = new HashValidationDecorator(handler, cancellationToken);
+        handler = new HashValidationDecorator(handler, cancellationToken, progress);
         handler = new WhiteListFileDecorator(handler);
         handler = new WhiteListFolderDecorator(handler);
 

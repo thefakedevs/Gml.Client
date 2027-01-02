@@ -10,7 +10,8 @@ public class SystemHelper
     internal static string CalculateFileHash(string filePath, HashAlgorithm algorithm, byte[] buffer,
         CancellationToken cancellationToken)
     {
-        using var stream = File.OpenRead(filePath);
+        using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096,
+            FileOptions.SequentialScan);
         algorithm.Initialize();
         while (true)
         {

@@ -25,23 +25,33 @@ public class BaseFileUpdateHandler(CancellationToken cancellationToken = default
             SystemIoProcedures.ResolveInstallationPath(rootDirectory, "shared data/assets"),
             SystemIoProcedures.ResolveInstallationPath(rootDirectory, "shared data/runtime")
         };
-        var paths = roots.Where(Directory.Exists)
-            .SelectMany(EnumerateTree)
-            .Concat(GetCurrentProfileNativeLibraryFiles(profileInfo, rootDirectory))
-            .Concat(GetCurrentProfileSharedLibraryExecutableFiles(profileInfo, rootDirectory));
         var seen = new HashSet<string>(NativeLibrarySecurity.PathComparer);
-        foreach (var path in paths)
+        void AddLocalFile(string path)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            SystemIoProcedures.RejectLink(path);
-            if (!ManagedGameFileSecurity.IsManagedExecutablePath(path) || !seen.Add(path)) continue;
-
+            if (!seen.Add(path)) return;
             localFiles.Add(new ProfileFileReadDto
             {
                 Name = Path.GetFileName(path),
                 Size = new FileInfo(path).Length,
                 Directory = Path.DirectorySeparatorChar + Path.GetRelativePath(rootDirectory, path)
             });
+        }
+
+        // EnumerateManagedExecutableFiles already checks every entry for reparse points.
+        foreach (var path in roots.Where(Directory.Exists).SelectMany(EnumerateManagedExecutableFiles))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AddLocalFile(path);
+        }
+
+        var additionalPaths = GetCurrentProfileNativeLibraryFiles(profileInfo, rootDirectory)
+            .Concat(GetCurrentProfileSharedLibraryExecutableFiles(profileInfo, rootDirectory));
+        foreach (var path in additionalPaths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SystemIoProcedures.RejectLink(path);
+            if (!ManagedGameFileSecurity.IsManagedExecutablePath(path)) continue;
+            AddLocalFile(path);
         }
 
         var result = new FileValidationResult
@@ -53,7 +63,7 @@ public class BaseFileUpdateHandler(CancellationToken cancellationToken = default
         return Task.FromResult(result);
     }
 
-    private IEnumerable<string> EnumerateTree(string root)
+    private IEnumerable<string> EnumerateManagedExecutableFiles(string root)
     {
         var pending = new Stack<string>();
         pending.Push(root);
@@ -66,7 +76,8 @@ public class BaseFileUpdateHandler(CancellationToken cancellationToken = default
                 if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Cannot scan linked profile entries.");
                 if (entry is DirectoryInfo) pending.Push(entry.FullName);
-                else yield return entry.FullName;
+                else if (ManagedGameFileSecurity.IsManagedExecutablePath(entry.FullName))
+                    yield return entry.FullName;
             }
         }
     }

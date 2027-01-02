@@ -284,7 +284,8 @@ public class GmlClientManager : IGmlClientManager
         CancellationToken cancellationToken = default, Action<LaunchStage>? stage = null)
     {
         stage?.Invoke(LaunchStage.ValidatingBeforeUpdate);
-        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken);
+        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken,
+            progress: stage is null ? null : ReportValidationProgress);
 
         cancellationToken.ThrowIfCancellationRequested();
         stage?.Invoke(LaunchStage.Cleaning);
@@ -320,9 +321,17 @@ public class GmlClientManager : IGmlClientManager
             () => stage?.Invoke(LaunchStage.VerifyingDownload));
     }
 
+    private void ReportValidationProgress(int loaded, int total)
+    {
+        _maxFileCount.OnNext(total);
+        _loadedFilesCount.OnNext(loaded);
+        _progressChanged.OnNext(total == 0 ? 100 : (int)(loaded * 100L / total));
+    }
+
     private async Task EnsureManagedClientFilesAreCurrent(ProfileReadInfoDto profileInfo, CancellationToken cancellationToken)
     {
-        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken, managedOnly: true);
+        var validateResult = await _systemProcedures.ValidateFilesAsync(profileInfo, InstallationDirectory, cancellationToken,
+            managedOnly: true);
         cancellationToken.ThrowIfCancellationRequested();
         var integrityViolations = validateResult.ToUpdate
             .Concat(validateResult.ToDelete)
